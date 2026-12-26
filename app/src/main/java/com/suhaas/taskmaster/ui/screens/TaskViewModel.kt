@@ -764,6 +764,22 @@ class TaskViewModel @Inject constructor(
         }
     }
 
+    fun rescheduleActiveReminders() {
+        viewModelScope.launch {
+            val active = repository.getActiveFutureRemindersWithTasks(
+                nowMillis = clockProvider.nowMillis()
+            )
+            active.forEach { (reminder, task) ->
+                reminderScheduler.scheduleReminder(
+                    reminderId = reminder.id,
+                    taskTitle = task.title,
+                    taskNotes = task.notes,
+                    triggerAtMillis = reminder.triggerAtMillis
+                )
+            }
+        }
+    }
+
     private fun cancelTaskReminders(task: Task) {
         task.reminders.forEach { reminderScheduler.cancelReminder(it.id) }
     }

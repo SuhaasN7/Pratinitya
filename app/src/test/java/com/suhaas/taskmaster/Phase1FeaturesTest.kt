@@ -1,6 +1,8 @@
 package com.suhaas.taskmaster
 
 import androidx.lifecycle.viewModelScope
+import android.media.AudioManager
+import com.suhaas.taskmaster.audio.AndroidFeedbackManager
 import com.suhaas.taskmaster.audio.FeedbackManager
 import com.suhaas.taskmaster.audio.PcmSoundSynthesizer
 import com.suhaas.taskmaster.audio.SoundCue
@@ -66,16 +68,55 @@ class Phase1FeaturesTest {
         assertTrue("Bubble Pop should stay below hard clip", peak < Short.MAX_VALUE)
 
         // All non-OFF completion styles produce audible PCM
-        listOf(
-            CompletionSoundStyle.BUBBLE_POP,
-            CompletionSoundStyle.WARM_POP,
-            CompletionSoundStyle.GLASS_CHIME,
-            CompletionSoundStyle.MARIMBA
-        ).forEach { style ->
-            val pcm = PcmSoundSynthesizer.synthesizeCompletion(style)
-            assertTrue("Style $style should not be empty", pcm.isNotEmpty())
-            assertTrue("Style $style should have audible energy", pcm.maxOf { abs(it.toInt()) } > 2_000)
-        }
+        CompletionSoundStyle.entries
+            .filter { it != CompletionSoundStyle.OFF }
+            .forEach { style ->
+                val pcm = PcmSoundSynthesizer.synthesizeCompletion(style)
+                assertTrue("Style $style should not be empty", pcm.isNotEmpty())
+                assertTrue("Style $style should have audible energy", pcm.maxOf { abs(it.toInt()) } > 2_000)
+            }
+
+        // Task complete & All-Today-Done skip vibration when audio plays, but vibrate in Vibrate mode or when sound is Off
+        assertFalse(
+            AndroidFeedbackManager.shouldTriggerHapticForCue(
+                cue = SoundCue.TASK_COMPLETE,
+                willPlayAudio = true,
+                hapticsEnabled = true,
+                ringerMode = AudioManager.RINGER_MODE_NORMAL
+            )
+        )
+        assertTrue(
+            AndroidFeedbackManager.shouldTriggerHapticForCue(
+                cue = SoundCue.TASK_COMPLETE,
+                willPlayAudio = false,
+                hapticsEnabled = true,
+                ringerMode = AudioManager.RINGER_MODE_VIBRATE
+            )
+        )
+        assertTrue(
+            AndroidFeedbackManager.shouldTriggerHapticForCue(
+                cue = SoundCue.TASK_COMPLETE,
+                willPlayAudio = false,
+                hapticsEnabled = true,
+                ringerMode = AudioManager.RINGER_MODE_NORMAL
+            )
+        )
+        assertFalse(
+            AndroidFeedbackManager.shouldTriggerHapticForCue(
+                cue = SoundCue.TASK_COMPLETE,
+                willPlayAudio = false,
+                hapticsEnabled = true,
+                ringerMode = AudioManager.RINGER_MODE_SILENT
+            )
+        )
+        assertTrue(
+            AndroidFeedbackManager.shouldTriggerHapticForCue(
+                cue = SoundCue.SWIPE_DELETE,
+                willPlayAudio = true,
+                hapticsEnabled = true,
+                ringerMode = AudioManager.RINGER_MODE_NORMAL
+            )
+        )
 
         // OFF produces empty array for both completion and all supporting cues
         assertTrue(PcmSoundSynthesizer.synthesizeCompletion(CompletionSoundStyle.OFF).isEmpty())

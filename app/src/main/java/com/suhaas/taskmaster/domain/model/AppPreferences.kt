@@ -35,8 +35,13 @@ enum class DefaultStartScreen(val label: String) {
 enum class CompletionSoundStyle(val label: String) {
     BUBBLE_POP("Bubble Pop"),
     WARM_POP("Warm Pop"),
+    WATER_DROP("Water Drop"),
     GLASS_CHIME("Glass Chime"),
     MARIMBA("Marimba"),
+    KALIMBA("Kalimba"),
+    SPARKLE("Sparkle"),
+    CELESTA("Celesta"),
+    BAMBOO_TAP("Bamboo Tap"),
     OFF("Off")
 }
 

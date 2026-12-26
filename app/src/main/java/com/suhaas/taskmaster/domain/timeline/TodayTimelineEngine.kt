@@ -14,7 +14,9 @@ data class TimelineBlock(
     val isNow: Boolean,
     val isPast: Boolean,
     val remainingMinutes: Int?,
-    val elapsedFraction: Float
+    val elapsedFraction: Float,
+    val overlapMinutes: Int = 0,
+    val isStaggeredOverlap: Boolean = false
 ) {
     val hasExplicitDuration: Boolean
         get() = endMinutes != null && durationMinutes != null
@@ -106,6 +108,7 @@ object TodayTimelineEngine {
             )
 
         val entries = mutableListOf<TimelineEntry>()
+        val openIntervals = mutableListOf<Pair<Int, Int>>()
         var maxEndSoFar = -1
         var totalPlannedMinutes = 0
 
@@ -130,6 +133,22 @@ object TodayTimelineEngine {
                         )
                     )
                 )
+            }
+
+            // Compute overlap against earlier OPEN duration blocks only (completed tasks never trigger overlap)
+            val overlapMinutes: Int
+            val isStaggeredOverlap: Boolean
+            if (!task.isCompleted && end != null) {
+                overlapMinutes = openIntervals.maxOfOrNull { (prevStart, prevEnd) ->
+                    (minOf(end, prevEnd) - maxOf(start, prevStart)).coerceAtLeast(0)
+                } ?: 0
+                isStaggeredOverlap = overlapMinutes > 0 && openIntervals.any { (prevStart, prevEnd) ->
+                    start > prevStart && start < prevEnd
+                }
+                openIntervals.add(start to end)
+            } else {
+                overlapMinutes = 0
+                isStaggeredOverlap = false
             }
 
             val isNow = end != null && isToday && !task.isCompleted && currentMinuteOfDay in start until end
@@ -161,12 +180,14 @@ object TodayTimelineEngine {
                         isNow = isNow,
                         isPast = isPast,
                         remainingMinutes = remaining,
-                        elapsedFraction = elapsedFraction
+                        elapsedFraction = elapsedFraction,
+                        overlapMinutes = overlapMinutes,
+                        isStaggeredOverlap = isStaggeredOverlap
                     )
                 )
             )
 
-            val effectiveEndForGap = end ?: start
+            val effectiveEndForGap = (end ?: start).coerceAtMost(MINUTES_PER_DAY)
             if (effectiveEndForGap > maxEndSoFar) {
                 maxEndSoFar = effectiveEndForGap
             }
@@ -186,12 +207,17 @@ object TodayTimelineEngine {
     fun resolveEndMinutes(task: Task): Int? {
         val start = (task.scheduledTimeMinutes ?: return null).coerceIn(0, MINUTES_PER_DAY - 1)
         val rawEnd = task.endTimeMinutes ?: return null
-        val endsNextDay = task.endDateEpochDay != null &&
-            task.scheduledDateEpochDay != null &&
-            task.endDateEpochDay > task.scheduledDateEpochDay
+        val safeRawEnd = rawEnd.coerceIn(0, MINUTES_PER_DAY)
+        val startDay = task.scheduledDateEpochDay
+        val endDay = task.endDateEpochDay
+        val dayDiff = if (startDay != null && endDay != null && endDay > startDay) {
+            (endDay - startDay).coerceAtMost(7L).toInt()
+        } else {
+            0
+        }
         return when {
-            endsNextDay -> MINUTES_PER_DAY
-            rawEnd > start -> rawEnd.coerceAtMost(MINUTES_PER_DAY)
+            dayDiff > 0 -> dayDiff * MINUTES_PER_DAY + safeRawEnd
+            safeRawEnd > start -> safeRawEnd
             else -> null
         }
     }

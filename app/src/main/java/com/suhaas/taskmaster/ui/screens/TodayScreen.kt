@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suhaas.taskmaster.audio.LocalFeedbackManager
 import com.suhaas.taskmaster.audio.SoundCue
@@ -100,17 +104,30 @@ fun TodayScreen(
     var pendingGapStartMinutes by remember { mutableStateOf<Int?>(null) }
     var pendingGapEndMinutes by remember { mutableStateOf<Int?>(null) }
 
-    // Keep live "Up Now" indicator ticking once every 30s while Timeline is visible
+    // Keep live "Up Now" indicator aligned to the exact :00 minute boundary and fresh on resume
+    val lifecycleOwner = LocalLifecycleOwner.current
     var currentMinuteOfDay by remember {
         val now = LocalTime.now()
         mutableIntStateOf(now.hour * 60 + now.minute)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val now = LocalTime.now()
+                currentMinuteOfDay = now.hour * 60 + now.minute
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(viewMode, showOverdueReviewSheet) {
         if (viewMode == TodayViewMode.TIMELINE || showOverdueReviewSheet) {
             while (true) {
                 val now = LocalTime.now()
                 currentMinuteOfDay = now.hour * 60 + now.minute
-                delay(30_000L)
+                val millisToNextMinute = ((60 - now.second) * 1000L - (now.nano / 1_000_000L))
+                    .coerceAtLeast(250L)
+                delay(millisToNextMinute)
             }
         }
     }

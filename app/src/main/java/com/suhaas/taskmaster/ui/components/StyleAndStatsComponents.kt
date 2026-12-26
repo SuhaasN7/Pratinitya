@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import java.text.BreakIterator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,26 +54,96 @@ import com.suhaas.taskmaster.ui.theme.Things3LogbookGreen
 import com.suhaas.taskmaster.ui.theme.Things3PomodoroCoral
 import com.suhaas.taskmaster.ui.theme.Things3SomedayAmber
 
+data class EmojiCategory(
+    val label: String,
+    val emojis: List<String>
+)
+
 object AreaProjectStylePresets {
+    // 24 harmonious colors (4 clean rows of 6 on phones) — preserves all original 10 hex values
     val colors: List<Long> = listOf(
         0xFF3D7BF5L, // Blue
+        0xFF2563EBL, // Cobalt
+        0xFF1D4ED8L, // Royal Navy
+        0xFF0EA5E9L, // Sky
+        0xFF06B6D4L, // Cyan
         0xFF14B8A6L, // Teal
+
+        0xFF10B981L, // Emerald
         0xFF22C55EL, // Green
+        0xFF15803DL, // Forest
+        0xFF84CC16L, // Lime
         0xFFF5B700L, // Yellow
+        0xFFD97706L, // Amber
+
         0xFFF97316L, // Orange
+        0xFFEA580CL, // Terracotta
         0xFFEF4444L, // Coral Red
+        0xFFE11D48L, // Crimson
+        0xFFF43F5EL, // Rose
         0xFFEC4899L, // Pink
+
+        0xFFD946EFL, // Fuchsia
         0xFFA855F7L, // Purple
+        0xFF8B5CF6L, // Violet
         0xFF6366F1L, // Indigo
+        0xFF8D6E63L, // Warm Brown
         0xFF64748BL  // Slate
     )
 
-    val emojis: List<String> = listOf(
-        "💼", "🏠", "🎯", "🚀", "💪", "📚",
-        "💡", "🎨", "💰", "🛒", "✈️", "🎵",
-        "💻", "🌿", "❤️", "🔥", "⚡", "📝",
-        "🏆", "🧠", "☕", "🎓"
+    // 78 curated emojis across 5 categories (clean multiples of 6 per category)
+    val emojiCategories: List<EmojiCategory> = listOf(
+        EmojiCategory(
+            label = "Work",
+            emojis = listOf(
+                "💼", "💻", "📝", "📚", "🎓", "🎯",
+                "🚀", "⚡", "📊", "📈", "🗂️", "📅",
+                "🛠️", "🔬", "🧪", "🧠", "📌", "📧"
+            )
+        ),
+        EmojiCategory(
+            label = "Life",
+            emojis = listOf(
+                "🏠", "🛒", "☕", "🍳", "🧹", "🧺",
+                "🚗", "✈️", "🌍", "🧳", "📦", "🔑",
+                "📱", "🪴", "🐾", "👨‍👩‍👧", "🛋️", "🍽️"
+            )
+        ),
+        EmojiCategory(
+            label = "Health",
+            emojis = listOf(
+                "💪", "🏃", "🧘", "🚴", "🏊", "🥗",
+                "💧", "😴", "❤️", "🌿", "🩺", "💊"
+            )
+        ),
+        EmojiCategory(
+            label = "Goals",
+            emojis = listOf(
+                "💰", "💳", "🏦", "🪙", "🧾", "🏆",
+                "🔥", "⭐", "💎", "🧭", "🌱", "🏁"
+            )
+        ),
+        EmojiCategory(
+            label = "Fun",
+            emojis = listOf(
+                "🎨", "🎵", "🎸", "🎬", "📷", "✍️",
+                "📖", "🎮", "⚽", "🏀", "🧩", "🎉",
+                "🎁", "💡", "🌟", "🦋", "🏖️", "🏕️"
+            )
+        )
     )
+
+    val emojis: List<String> = emojiCategories.flatMap { it.emojis }
+
+    fun firstGraphemeOrNull(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(trimmed)
+        val start = iterator.first()
+        val end = iterator.next()
+        return if (end != BreakIterator.DONE) trimmed.substring(start, end) else trimmed.take(2)
+    }
 }
 
 @Composable
@@ -215,7 +287,18 @@ fun AreaProjectEditorDialog(
                     }
                 }
 
-                // Emoji picker grid
+                // Emoji picker with categories + optional custom keyboard emoji
+                val initialCategoryIdx = remember(initialEmoji) {
+                    val idx = AreaProjectStylePresets.emojiCategories.indexOfFirst { cat ->
+                        initialEmoji != null && initialEmoji in cat.emojis
+                    }
+                    if (idx >= 0) idx else 0
+                }
+                var selectedCategoryIdx by remember { mutableStateOf(initialCategoryIdx) }
+                var showCustomEmojiInput by remember { mutableStateOf(false) }
+                var customEmojiDraft by remember { mutableStateOf("") }
+                val accent = selectedColorHex?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -227,43 +310,108 @@ fun AreaProjectEditorDialog(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )
-                        if (selectedEmoji != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "Clear",
+                                text = if (showCustomEmojiInput) "Presets" else "Custom",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { selectedEmoji = null }
+                                    .clickable {
+                                        showCustomEmojiInput = !showCustomEmojiInput
+                                        if (showCustomEmojiInput) {
+                                            customEmojiDraft = selectedEmoji.orEmpty()
+                                        }
+                                    }
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
+                            if (selectedEmoji != null) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            selectedEmoji = null
+                                            customEmojiDraft = ""
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AreaProjectStylePresets.emojis.forEach { emoji ->
-                            val picked = selectedEmoji == emoji
-                            val accent = selectedColorHex?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (picked) accent.copy(alpha = 0.2f)
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+
+                    if (showCustomEmojiInput) {
+                        OutlinedTextField(
+                            value = customEmojiDraft,
+                            onValueChange = { raw ->
+                                val grapheme = AreaProjectStylePresets.firstGraphemeOrNull(raw)
+                                customEmojiDraft = grapheme.orEmpty()
+                                selectedEmoji = grapheme
+                            },
+                            label = { Text("Type any emoji from keyboard") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            AreaProjectStylePresets.emojiCategories.forEachIndexed { idx, category ->
+                                val active = selectedCategoryIdx == idx
+                                Surface(
+                                    color = if (active) accent.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { selectedCategoryIdx = idx }
+                                ) {
+                                    Text(
+                                        text = category.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) accent else MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
-                                    .then(
-                                        if (picked) Modifier.border(1.2.dp, accent, RoundedCornerShape(10.dp))
-                                        else Modifier
-                                    )
-                                    .clickable {
-                                        selectedEmoji = if (picked) null else emoji
-                                    }
-                            ) {
-                                Text(text = emoji, fontSize = 16.sp)
+                                }
+                            }
+                        }
+
+                        val activeCategory = AreaProjectStylePresets.emojiCategories[selectedCategoryIdx]
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            activeCategory.emojis.forEach { emoji ->
+                                val picked = selectedEmoji == emoji
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (picked) accent.copy(alpha = 0.2f)
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                        .then(
+                                            if (picked) Modifier.border(1.2.dp, accent, RoundedCornerShape(10.dp))
+                                            else Modifier
+                                        )
+                                        .clickable {
+                                            selectedEmoji = if (picked) null else emoji
+                                        }
+                                ) {
+                                    Text(text = emoji, fontSize = 16.sp)
+                                }
                             }
                         }
                     }

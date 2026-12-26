@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.suhaas.taskmaster.notification.ExactAlarmPermissionHelper
+import com.suhaas.taskmaster.ui.theme.Things3SomedayAmber
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -1130,6 +1137,85 @@ fun TagSelectorSection(
                         contentDescription = "Add tag",
                         tint = addTint,
                         modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Subtle one-tap prompt shown inside Reminder sections on Android 12+ when
+ * SCHEDULE_EXACT_ALARM isn't granted yet so reminders fire on the exact minute.
+ */
+@Composable
+internal fun ExactAlarmPermissionBanner(
+    modifier: Modifier = Modifier
+) {
+    if (!ExactAlarmPermissionHelper.requiresPermissionToggle()) return
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canScheduleExact by remember {
+        mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canScheduleExact = ExactAlarmPermissionHelper.canScheduleExactAlarms(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    AnimatedVisibility(
+        visible = !canScheduleExact,
+        enter = expandVertically(TaskMasterMotion.emphasizedTween(200)) + fadeIn(),
+        exit = shrinkVertically(TaskMasterMotion.emphasizedTween(160)) + fadeOut(),
+        modifier = modifier
+    ) {
+        val accent = if (LocalIsEInkTheme.current) MaterialTheme.colorScheme.primary else Things3SomedayAmber
+        Surface(
+            color = accent.copy(alpha = 0.11f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Allow exact reminders",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Needed on Android so alerts fire on the exact minute.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = accent,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { ExactAlarmPermissionHelper.openExactAlarmSettings(context) }
+                ) {
+                    Text(
+                        text = "Allow",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }

@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +50,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.suhaas.taskmaster.notification.ExactAlarmPermissionHelper
 import com.suhaas.taskmaster.domain.model.AppThemeMode
 import com.suhaas.taskmaster.domain.model.CompletionSoundStyle
 import com.suhaas.taskmaster.domain.model.DefaultStartScreen
@@ -348,6 +353,36 @@ fun SettingsScreen(
                         checked = prefs.hapticsEnabled,
                         onCheckedChange = viewModel::setHapticsEnabled
                     )
+
+                    if (ExactAlarmPermissionHelper.requiresPermissionToggle()) {
+                        val lifecycleOwner = LocalLifecycleOwner.current
+                        var exactAlarmsAllowed by remember {
+                            mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(context))
+                        }
+                        DisposableEffect(lifecycleOwner, context) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    exactAlarmsAllowed = ExactAlarmPermissionHelper.canScheduleExactAlarms(context)
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
+
+                        InsetRowDivider()
+
+                        SettingsActionRow(
+                            icon = TaskMasterIcons.NotificationsActive,
+                            iconTint = themedAccent(if (exactAlarmsAllowed) Things3LogbookGreen else Things3SomedayAmber),
+                            title = "Exact Reminders",
+                            subtitle = if (exactAlarmsAllowed) {
+                                "Allowed · Reminders fire on the exact minute"
+                            } else {
+                                "Off · Tap to allow on-time alerts in Android Settings"
+                            },
+                            onClick = { ExactAlarmPermissionHelper.openExactAlarmSettings(context) }
+                        )
+                    }
                 }
 
                 // Group 2: Date & Time (Time Format + Start Day of Week)

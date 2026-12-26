@@ -1037,6 +1037,7 @@ fun TaskDetailSheet(
                                 }
                             }
                         }
+                        ExactAlarmPermissionBanner()
                     }
 
                     InsetRowDivider()
@@ -1537,6 +1538,10 @@ fun TaskDetailSheet(
                 }
                 val nextEndDay = when {
                     pickedEpochDay == null -> null
+                    task.endDateEpochDay != null && task.scheduledDateEpochDay != null -> {
+                        val spanDays = (task.endDateEpochDay - task.scheduledDateEpochDay).coerceAtLeast(0L)
+                        pickedEpochDay + spanDays
+                    }
                     task.endDateEpochDay != null && task.endDateEpochDay < pickedEpochDay -> pickedEpochDay
                     else -> task.endDateEpochDay
                 }

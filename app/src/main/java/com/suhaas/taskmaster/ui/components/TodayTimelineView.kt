@@ -48,17 +48,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,13 +84,54 @@ import com.suhaas.taskmaster.ui.theme.GoogleSansFontFamily
 import com.suhaas.taskmaster.ui.theme.LocalIsEInkTheme
 import com.suhaas.taskmaster.ui.theme.TaskMasterMotion
 import com.suhaas.taskmaster.ui.theme.Things3Blue
-import com.suhaas.taskmaster.ui.theme.Things3PomodoroCoral
+import com.suhaas.taskmaster.ui.theme.Things3DarkBlue
 import com.suhaas.taskmaster.ui.theme.Things3TodayYellow
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val timelineDateHeaderFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+
+private val TIMELINE_TIME_GUTTER_WIDTH = 48.dp
+private val TIMELINE_CONNECTOR_WIDTH = 34.dp
+private val TIMELINE_RAIL_X = 9.dp
+private val TIMELINE_FORK_X = 20.dp
+private val TIMELINE_STAGGER_INDENT = 14.dp
+private val TIMELINE_ANCHOR_Y_OFFSET = 22.dp
+
+private sealed interface TimelineRenderItem {
+    data class SlotGroup(val startMinutes: Int, val blocks: List<TimelineBlock>) : TimelineRenderItem
+    data class Gap(val gap: TimelineGap) : TimelineRenderItem
+}
+
+private fun groupTimelineEntriesForSpine(entries: List<TimelineEntry>): List<TimelineRenderItem> {
+    val result = mutableListOf<TimelineRenderItem>()
+    var idx = 0
+    while (idx < entries.size) {
+        when (val entry = entries[idx]) {
+            is TimelineEntry.Gap -> {
+                result.add(TimelineRenderItem.Gap(entry.gap))
+                idx++
+            }
+            is TimelineEntry.Block -> {
+                val startMins = entry.block.startMinutes
+                val grouped = mutableListOf(entry.block)
+                idx++
+                while (idx < entries.size) {
+                    val next = entries[idx]
+                    if (next is TimelineEntry.Block && next.block.startMinutes == startMins) {
+                        grouped.add(next.block)
+                        idx++
+                    } else {
+                        break
+                    }
+                }
+                result.add(TimelineRenderItem.SlotGroup(startMinutes = startMins, blocks = grouped))
+            }
+        }
+    }
+    return result
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,9 +181,11 @@ fun TodayTimelineContent(
         }.joinToString(" · ")
     }
 
+    val renderItems = remember(snapshot.entries) { groupTimelineEntriesForSpine(snapshot.entries) }
+
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
         modifier = modifier.fillMaxSize()
     ) {
         // 1. Compact Day Switcher + Load pill
@@ -143,7 +194,7 @@ fun TodayTimelineContent(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 2.dp)
+                    .padding(bottom = 10.dp)
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -239,7 +290,8 @@ fun TodayTimelineContent(
             item(key = "timeline_overdue_banner") {
                 OverdueReviewBanner(
                     overdueCount = overdueCount,
-                    onClick = onOpenOverdueReview
+                    onClick = onOpenOverdueReview,
+                    modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
         }
@@ -247,52 +299,57 @@ fun TodayTimelineContent(
         // 3. Collapsible Unscheduled Tray (untimed tasks for this day)
         if (snapshot.unscheduledTasks.isNotEmpty()) {
             item(key = "timeline_unscheduled_tray") {
-                UnscheduledDayTray(
-                    tasks = snapshot.unscheduledTasks,
-                    expanded = unscheduledExpanded,
-                    onToggleExpanded = { unscheduledExpanded = !unscheduledExpanded },
-                    onTaskClick = onTaskClick,
-                    onToggleComplete = onToggleComplete,
-                    onSetPriority = onSetPriority,
-                    onPickTimeForTask = { task -> schedulingTask = task }
-                )
+                Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                    UnscheduledDayTray(
+                        tasks = snapshot.unscheduledTasks,
+                        expanded = unscheduledExpanded,
+                        onToggleExpanded = { unscheduledExpanded = !unscheduledExpanded },
+                        onTaskClick = onTaskClick,
+                        onToggleComplete = onToggleComplete,
+                        onSetPriority = onSetPriority,
+                        onPickTimeForTask = { task -> schedulingTask = task }
+                    )
+                }
             }
         }
 
-        // 4. Minimal Pulse Spine entries (Blocks + Free-Time Gap Pills)
-        if (snapshot.entries.isNotEmpty()) {
+        // 4. Minimal Pulse Spine entries (Grouped Time Slots + Free-Time Gap Pills)
+        if (renderItems.isNotEmpty()) {
             itemsIndexed(
-                items = snapshot.entries,
-                key = { idx, entry ->
-                    when (entry) {
-                        is TimelineEntry.Block -> "block_${entry.block.task.id}"
-                        is TimelineEntry.Gap -> "gap_${entry.gap.startMinutes}_${entry.gap.endMinutes}_$idx"
+                items = renderItems,
+                key = { idx, item ->
+                    when (item) {
+                        is TimelineRenderItem.SlotGroup ->
+                            "slot_${item.startMinutes}_${item.blocks.first().task.id}"
+                        is TimelineRenderItem.Gap ->
+                            "gap_${item.gap.startMinutes}_${item.gap.endMinutes}_$idx"
                     }
                 }
-            ) { index, entry ->
-                val isLast = index == snapshot.entries.lastIndex
-                when (entry) {
-                    is TimelineEntry.Gap -> {
+            ) { index, item ->
+                val isFirst = index == 0
+                val isLast = index == renderItems.lastIndex
+                when (item) {
+                    is TimelineRenderItem.Gap -> {
                         TimelineGapRow(
-                            gap = entry.gap,
+                            gap = item.gap,
                             onPlanClick = {
-                                val endSuggested = (entry.gap.startMinutes + 45)
-                                    .coerceAtMost(entry.gap.endMinutes)
-                                onPlanInGap(entry.gap.startMinutes, endSuggested)
+                                val endSuggested = (item.gap.startMinutes + 45)
+                                    .coerceAtMost(item.gap.endMinutes)
+                                onPlanInGap(item.gap.startMinutes, endSuggested)
                             }
                         )
                     }
 
-                    is TimelineEntry.Block -> {
-                        TimelineBlockRow(
-                            block = entry.block,
-                            showBottomSpine = !isLast,
-                            onTaskClick = { onTaskClick(entry.block.task) },
-                            onToggleComplete = { onToggleComplete(entry.block.task) },
-                            onSelectPriority = { priority -> onSetPriority(entry.block.task, priority) },
-                            onOpenFocus = { suggestedMinutes ->
-                                onOpenFocusTimerForBlock(entry.block.task, suggestedMinutes)
-                            }
+                    is TimelineRenderItem.SlotGroup -> {
+                        TimelineSlotGroupRow(
+                            startMinutes = item.startMinutes,
+                            blocks = item.blocks,
+                            isFirst = isFirst,
+                            isLast = isLast,
+                            onTaskClick = onTaskClick,
+                            onToggleComplete = onToggleComplete,
+                            onSelectPriority = onSetPriority,
+                            onOpenFocus = onOpenFocusTimerForBlock
                         )
                     }
                 }
@@ -597,38 +654,36 @@ private fun UnscheduledDayTray(
 }
 
 @Composable
+private fun resolveMainSpineBlue(): Color {
+    if (LocalIsEInkTheme.current) return MaterialTheme.colorScheme.outline
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (isDark) Things3DarkBlue else Things3Blue
+}
+
+@Composable
 private fun TimelineGapRow(
     gap: TimelineGap,
     onPlanClick: () -> Unit
 ) {
-    val spineColor = if (gap.isPast) {
-        Things3Blue.copy(alpha = 0.34f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
+    val spineBlue = resolveMainSpineBlue()
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp)
+            .drawBehind {
+                val railX = (TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_RAIL_X).toPx()
+                drawLine(
+                    color = spineBlue.copy(alpha = 0.44f),
+                    start = Offset(railX, 0f),
+                    end = Offset(railX, size.height),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+            .padding(top = 2.dp, bottom = 10.dp)
     ) {
-        // Align with timestamp column (58.dp) + spine column (18.dp)
-        Spacer(Modifier.width(58.dp))
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .width(18.dp)
-                .height(26.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(1.5.dp)
-                    .fillMaxHeight()
-                    .background(spineColor)
-            )
-        }
-        Spacer(Modifier.width(8.dp))
+        // Align gap pill cleanly with cards' left edge
+        Spacer(Modifier.width(TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_CONNECTOR_WIDTH))
         Surface(
             color = Color.Transparent,
             shape = CircleShape,
@@ -652,38 +707,43 @@ private fun TimelineGapRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TimelineBlockRow(
-    block: TimelineBlock,
-    showBottomSpine: Boolean,
-    onTaskClick: () -> Unit,
-    onToggleComplete: () -> Unit,
-    onSelectPriority: (Priority) -> Unit,
-    onOpenFocus: (Int?) -> Unit
+private fun TimelineSlotGroupRow(
+    startMinutes: Int,
+    blocks: List<TimelineBlock>,
+    isFirst: Boolean,
+    isLast: Boolean,
+    onTaskClick: (Task) -> Unit,
+    onToggleComplete: (Task) -> Unit,
+    onSelectPriority: (Task, Priority) -> Unit,
+    onOpenFocus: (Task, Int?) -> Unit
 ) {
-    val task = block.task
     val isEInk = LocalIsEInkTheme.current
-    val taskAccent = task.resolveTimelineAccentColor()
-    var showPriorityMenu by remember(task.id) { mutableStateOf(false) }
-    val dotColor = if (block.isNow) Things3PomodoroCoral else taskAccent
-    val spineColor = if (block.isPast || block.isNow) {
-        Things3Blue.copy(alpha = 0.34f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val spineBlue = resolveMainSpineBlue()
+    val activeBlock = blocks.firstOrNull { it.isNow && !it.task.isCompleted }
+    val isSingle = blocks.size == 1
+    val isIndented = isSingle && blocks.first().isStaggeredOverlap
+
+    // Spine dot color: single task -> task's project accent; multi-task -> active task accent,
+    // shared project accent if all share one project, otherwise calm TaskMaster Blue.
+    val activeAccent = activeBlock?.task?.resolveTimelineAccentColor()
+    val firstAccent = blocks.first().task.resolveTimelineAccentColor()
+    val sharedProjectId = blocks.first().task.projectId
+    val allShareProject = sharedProjectId != null && blocks.all { it.task.projectId == sharedProjectId }
+    val dotColor = when {
+        isSingle -> firstAccent
+        activeAccent != null -> activeAccent
+        allShareProject -> firstAccent
+        else -> spineBlue
     }
+    val timeLabelColor = activeAccent ?: MaterialTheme.colorScheme.secondary
 
-    val cardAlpha by animateFloatAsState(
-        targetValue = if (task.isCompleted) 0.65f else 1f,
-        animationSpec = TaskMasterMotion.emphasizedTween(220),
-        label = "timelineCardAlpha"
-    )
-
-    val pulseScale = if (block.isNow) {
+    val pulseScale = if (activeBlock != null && !isEInk) {
         val infinite = rememberInfiniteTransition(label = "nowDotPulse")
         infinite.animateFloat(
             initialValue = 1f,
-            targetValue = 1.65f,
+            targetValue = 1.85f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1400),
+                animation = tween(1500),
                 repeatMode = RepeatMode.Restart
             ),
             label = "nowDotScale"
@@ -691,237 +751,366 @@ private fun TimelineBlockRow(
     } else {
         1f
     }
-    val pulseAlpha = if (block.isNow) (1.65f - pulseScale).coerceIn(0f, 0.55f) else 0f
+    val pulseAlpha = if (activeBlock != null && !isEInk) {
+        ((1.85f - pulseScale) / 0.85f * 0.45f).coerceIn(0f, 0.45f)
+    } else {
+        0f
+    }
+
+    var rowTopInRoot by remember { mutableFloatStateOf(0f) }
+    val cardTopsInRoot = remember(blocks.size) {
+        mutableStateListOf<Float>().apply { repeat(blocks.size) { add(Float.NaN) } }
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
+            .onGloballyPositioned { coords ->
+                rowTopInRoot = coords.positionInRoot().y
+            }
+            .drawBehind {
+                val railX = (TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_RAIL_X).toPx()
+                val forkX = (TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_FORK_X).toPx()
+                val cardLeftX = (
+                    TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_CONNECTOR_WIDTH +
+                        if (isIndented) TIMELINE_STAGGER_INDENT else 0.dp
+                    ).toPx()
+                val anchorOffsetPx = TIMELINE_ANCHOR_Y_OFFSET.toPx()
+                val railColor = spineBlue.copy(alpha = 0.44f)
+                val connectorColor = spineBlue.copy(alpha = 0.46f)
+                val railStroke = 2.dp.toPx()
+                val branchStroke = 1.75.dp.toPx()
+                val cornerRadius = 7.dp.toPx()
+
+                val anchors = List(blocks.size) { idx ->
+                    val top = cardTopsInRoot.getOrNull(idx) ?: Float.NaN
+                    if (!top.isNaN()) {
+                        (top - rowTopInRoot + anchorOffsetPx).coerceIn(0f, size.height)
+                    } else {
+                        anchorOffsetPx
+                    }
+                }
+                val firstY = anchors.first()
+
+                // 1. Straight unbroken blue main spine rail
+                val railTopY = if (isFirst) firstY else 0f
+                val railBottomY = if (isLast) firstY else size.height
+                if (railBottomY > railTopY) {
+                    drawLine(
+                        color = railColor,
+                        start = Offset(railX, railTopY),
+                        end = Offset(railX, railBottomY),
+                        strokeWidth = railStroke
+                    )
+                }
+
+                // 2. Direct horizontal connector from spine dot to first card
+                drawLine(
+                    color = connectorColor,
+                    start = Offset(railX, firstY),
+                    end = Offset(cardLeftX, firstY),
+                    strokeWidth = branchStroke,
+                    cap = StrokeCap.Round
+                )
+
+                // 3. Smooth rounded branch elbows to additional cards sharing this start time
+                if (anchors.size > 1 && cardTopsInRoot.none { it.isNaN() }) {
+                    val lastY = anchors.last()
+                    val safeR = cornerRadius.coerceAtMost(((lastY - firstY) / 2f).coerceAtLeast(1f))
+                    val trunkPath = Path().apply {
+                        moveTo(forkX, firstY)
+                        lineTo(forkX, (lastY - safeR).coerceAtLeast(firstY))
+                        quadraticTo(forkX, lastY, forkX + safeR, lastY)
+                        lineTo(cardLeftX, lastY)
+                    }
+                    drawPath(
+                        path = trunkPath,
+                        color = connectorColor,
+                        style = Stroke(width = branchStroke, cap = StrokeCap.Round)
+                    )
+                    for (k in 1 until anchors.lastIndex) {
+                        val midY = anchors[k]
+                        val midR = cornerRadius.coerceAtMost(((midY - firstY) / 2f).coerceAtLeast(1f))
+                        val branchPath = Path().apply {
+                            moveTo(forkX, (midY - midR).coerceAtLeast(firstY))
+                            quadraticTo(forkX, midY, forkX + midR, midY)
+                            lineTo(cardLeftX, midY)
+                        }
+                        drawPath(
+                            path = branchPath,
+                            color = connectorColor,
+                            style = Stroke(width = branchStroke, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+
+                // 4. Dead-centered spine dot (with live breathing pulse when Up Now)
+                if (activeBlock != null && !isEInk) {
+                    drawCircle(
+                        color = dotColor.copy(alpha = pulseAlpha),
+                        radius = 4.75.dp.toPx() * pulseScale,
+                        center = Offset(railX, firstY)
+                    )
+                }
+                drawCircle(
+                    color = dotColor,
+                    radius = 4.75.dp.toPx(),
+                    center = Offset(railX, firstY)
+                )
+            }
+            .padding(bottom = if (isLast) 0.dp else 10.dp)
     ) {
-        // Left: crisp tabular start time + duration
+        // Left: single crisp tabular start time (+ duration if single block)
         Column(
             horizontalAlignment = Alignment.End,
             modifier = Modifier
-                .width(58.dp)
-                .padding(top = 10.dp, end = 4.dp)
+                .width(TIMELINE_TIME_GUTTER_WIDTH)
+                .padding(top = 12.dp, end = 4.dp)
         ) {
             Text(
-                text = formatTimeMinutes(block.startMinutes),
+                text = formatTimeMinutes(startMinutes),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = GoogleSansFontFamily,
                     fontFeatureSettings = "tnum",
                     fontSize = 11.sp
                 ),
                 fontWeight = FontWeight.SemiBold,
-                color = if (block.isNow) Things3PomodoroCoral else MaterialTheme.colorScheme.secondary,
+                color = timeLabelColor,
                 maxLines = 1
             )
-            block.durationMinutes?.let { duration ->
-                Text(
-                    text = TodayTimelineEngine.formatDurationShort(duration),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = GoogleSansFontFamily,
-                        fontFeatureSettings = "tnum",
-                        fontSize = 10.sp
-                    ),
-                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f),
-                    maxLines = 1
-                )
-            }
-        }
-
-        // Center: Minimal Pulse Spine (dot + hairline)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .width(18.dp)
-                .fillMaxHeight()
-                .padding(top = 13.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(14.dp)
-            ) {
-                if (block.isNow && !isEInk) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                            .clip(CircleShape)
-                            .background(Things3PomodoroCoral)
+            if (isSingle) {
+                blocks.first().durationMinutes?.let { duration ->
+                    Text(
+                        text = TodayTimelineEngine.formatDurationShort(duration),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GoogleSansFontFamily,
+                            fontFeatureSettings = "tnum",
+                            fontSize = 10.sp
+                        ),
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f),
+                        maxLines = 1
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-            }
-            if (showBottomSpine) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .width(1.5.dp)
-                        .weight(1f)
-                        .background(spineColor)
-                )
             }
         }
 
-        Spacer(Modifier.width(8.dp))
+        // Reserved connector gutter (+ subtle indent for staggered overlap blocks)
+        Spacer(
+            Modifier.width(
+                TIMELINE_CONNECTOR_WIDTH + if (isIndented) TIMELINE_STAGGER_INDENT else 0.dp
+            )
+        )
 
-        // Right: TaskMaster's Tight Floating Card (14dp)
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(14.dp),
-            shadowElevation = if (isEInk) 0.dp else 1.5.dp,
-            border = when {
-                block.isNow -> BorderStroke(1.dp, Things3PomodoroCoral.copy(alpha = 0.48f))
-                isEInk -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                else -> null
-            },
-            modifier = Modifier
-                .weight(1f)
-                .graphicsLayer { alpha = cardAlpha }
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onTaskClick)
+        // Right: full-width borderless floating card(s) (only Up Now card carries its Project-colored border)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Check circle keeps its OWN accent color on completion (never turns forced green)
-                    CircularCheckbox(
-                        checked = task.isCompleted,
-                        onCheckedChange = onToggleComplete,
-                        uncheckedBorderColor = taskAccent,
-                        checkedFillColor = taskAccent
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        AnimatedStrikeTitle(
-                            text = task.title,
-                            completed = task.isCompleted
-                        )
-                        val rangeLabel = if (block.endMinutes != null) {
-                            "${formatTimeMinutes(block.startMinutes)} – ${formatTimeMinutes(block.endMinutes)}"
-                        } else {
-                            formatTimeMinutes(block.startMinutes)
+            blocks.forEachIndexed { idx, block ->
+                TimelineTaskCard(
+                    block = block,
+                    showDurationInSubtitle = !isSingle,
+                    onTaskClick = { onTaskClick(block.task) },
+                    onToggleComplete = { onToggleComplete(block.task) },
+                    onSelectPriority = { priority -> onSelectPriority(block.task, priority) },
+                    onOpenFocus = { suggestedMinutes -> onOpenFocus(block.task, suggestedMinutes) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val topY = coords.positionInRoot().y
+                        if (idx < cardTopsInRoot.size && cardTopsInRoot[idx] != topY) {
+                            cardTopsInRoot[idx] = topY
                         }
-                        val origin = task.project?.title ?: task.area?.title
-                        val metaLine = if (origin != null) "$rangeLabel · $origin" else rangeLabel
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(top = 3.dp)
-                        ) {
-                            if (task.priority != Priority.NONE) {
-                                Box {
-                                    PriorityPill(
-                                        priority = task.priority,
-                                        onClick = { showPriorityMenu = true }
-                                    )
-                                    PriorityMenu(
-                                        expanded = showPriorityMenu,
-                                        selectedPriority = task.priority,
-                                        onSelectPriority = { p ->
-                                            onSelectPriority(p)
-                                            showPriorityMenu = false
-                                        },
-                                        onDismiss = { showPriorityMenu = false }
-                                    )
-                                }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TimelineTaskCard(
+    block: TimelineBlock,
+    showDurationInSubtitle: Boolean,
+    onTaskClick: () -> Unit,
+    onToggleComplete: () -> Unit,
+    onSelectPriority: (Priority) -> Unit,
+    onOpenFocus: (Int?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val task = block.task
+    val isEInk = LocalIsEInkTheme.current
+    val taskAccent = task.resolveTimelineAccentColor()
+    var showPriorityMenu by remember(task.id) { mutableStateOf(false) }
+
+    val cardAlpha by animateFloatAsState(
+        targetValue = if (task.isCompleted) 0.65f else 1f,
+        animationSpec = TaskMasterMotion.emphasizedTween(220),
+        label = "timelineCardAlpha"
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = if (isEInk) 0.dp else 1.5.dp,
+        border = when {
+            block.isNow && !task.isCompleted -> BorderStroke(1.25.dp, taskAccent.copy(alpha = 0.55f))
+            isEInk -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            else -> null
+        },
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = cardAlpha }
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onTaskClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Check circle keeps its OWN accent color on completion (never turns forced green)
+                CircularCheckbox(
+                    checked = task.isCompleted,
+                    onCheckedChange = onToggleComplete,
+                    uncheckedBorderColor = taskAccent,
+                    checkedFillColor = taskAccent
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    AnimatedStrikeTitle(
+                        text = task.title,
+                        completed = task.isCompleted
+                    )
+                    val rangeLabel = if (block.endMinutes != null) {
+                        "${formatTimeMinutes(block.startMinutes)} – ${formatTimeMinutes(block.endMinutes)}"
+                    } else {
+                        formatTimeMinutes(block.startMinutes)
+                    }
+                    val metaParts = buildList {
+                        add(rangeLabel)
+                        if (showDurationInSubtitle && block.durationMinutes != null) {
+                            add(TodayTimelineEngine.formatDurationShort(block.durationMinutes))
+                        }
+                        if (block.overlapMinutes > 0) {
+                            add("${TodayTimelineEngine.formatDurationShort(block.overlapMinutes)} overlap")
+                        }
+                    }.joinToString(" · ")
+                    val origin = task.project?.title ?: task.area?.title
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(top = 3.dp)
+                    ) {
+                        if (task.priority != Priority.NONE) {
+                            Box {
+                                PriorityPill(
+                                    priority = task.priority,
+                                    onClick = { showPriorityMenu = true }
+                                )
+                                PriorityMenu(
+                                    expanded = showPriorityMenu,
+                                    selectedPriority = task.priority,
+                                    onSelectPriority = { p ->
+                                        onSelectPriority(p)
+                                        showPriorityMenu = false
+                                    },
+                                    onDismiss = { showPriorityMenu = false }
+                                )
                             }
-                            task.tags.forEach { tag ->
-                                TagPill(name = tag.name)
-                            }
+                        }
+                        task.tags.forEach { tag ->
+                            TagPill(name = tag.name)
+                        }
+                        Text(
+                            text = if (origin != null) "$metaParts · " else metaParts,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (origin != null) {
                             Text(
-                                text = metaLine,
+                                text = origin,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = if (task.project != null) FontWeight.Medium else FontWeight.Normal,
+                                color = if (task.project != null) taskAccent else MaterialTheme.colorScheme.secondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-
-                    // Hide redundant clock icon on the active "Up Now" card (which already shows Focus Xm)
-                    if (!task.isCompleted && !block.isNow) {
-                        AnimatedIconButton(
-                            onClick = { onOpenFocus(block.durationMinutes) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = TaskMasterIcons.Schedule,
-                                contentDescription = "Open focus timer",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
                 }
 
-                // Active "Up Now" footer with elapsed progress bar + Focus remaining pill
-                val remainingMinutes = block.remainingMinutes
-                AnimatedVisibility(
-                    visible = block.isNow && !task.isCompleted && remainingMinutes != null,
-                    enter = expandVertically(TaskMasterMotion.emphasizedTween(220)) + fadeIn(),
-                    exit = shrinkVertically(TaskMasterMotion.emphasizedTween(180)) + fadeOut()
-                ) {
-                    val safeRemaining = remainingMinutes ?: 0
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 9.dp)
+                // Hide redundant clock icon on the active "Up Now" card (which already shows Focus Xm)
+                if (!task.isCompleted && !block.isNow) {
+                    AnimatedIconButton(
+                        onClick = { onOpenFocus(block.durationMinutes) },
+                        modifier = Modifier.size(34.dp)
                     ) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        Icon(
+                            imageVector = TaskMasterIcons.Schedule,
+                            contentDescription = "Open focus timer",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
+                    }
+                }
+            }
+
+            // Active "Up Now" footer unified in the task's own Project accent color
+            val remainingMinutes = block.remainingMinutes
+            AnimatedVisibility(
+                visible = block.isNow && !task.isCompleted && remainingMinutes != null,
+                enter = expandVertically(TaskMasterMotion.emphasizedTween(220)) + fadeIn(),
+                exit = shrinkVertically(TaskMasterMotion.emphasizedTween(180)) + fadeOut()
+            ) {
+                val safeRemaining = remainingMinutes ?: 0
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 9.dp)
+                ) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxWidth(block.elapsedFraction.coerceIn(0.04f, 1f))
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(block.elapsedFraction.coerceIn(0.04f, 1f))
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(Things3PomodoroCoral)
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                                .background(taskAccent)
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "● Up Now · ${TodayTimelineEngine.formatDurationShort(safeRemaining)} left",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = taskAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = taskAccent,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onOpenFocus(safeRemaining) }
                         ) {
                             Text(
-                                text = "● Up Now · ${TodayTimelineEngine.formatDurationShort(safeRemaining)} left",
+                                text = "Focus ${TodayTimelineEngine.formatDurationShort(safeRemaining)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Things3PomodoroCoral,
-                                modifier = Modifier.weight(1f)
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
-                            Surface(
-                                color = Things3PomodoroCoral,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { onOpenFocus(safeRemaining) }
-                            ) {
-                                Text(
-                                    text = "Focus ${TodayTimelineEngine.formatDurationShort(safeRemaining)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -977,5 +1166,5 @@ private fun Task.resolveTimelineAccentColor(): Color {
     if (LocalIsEInkTheme.current) return MaterialTheme.colorScheme.primary
     // Only Projects carry accent color — Areas and standalone tasks stay calm TaskMaster Blue.
     project?.resolvedColor()?.let { return it }
-    return Things3Blue
+    return resolveMainSpineBlue()
 }

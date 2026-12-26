@@ -43,8 +43,10 @@ fun formatUpcomingHeader(epochDay: Long, today: LocalDate = LocalDate.now()): St
 }
 
 fun formatTimeMinutes(minutesFromMidnight: Int, use24Hour: Boolean = use24HourClockGlobal): String {
-    val hour = (minutesFromMidnight / 60).coerceIn(0, 23)
-    val minute = (minutesFromMidnight % 60).coerceIn(0, 59)
+    val minutesPerDay = 24 * 60
+    val normalized = ((minutesFromMidnight % minutesPerDay) + minutesPerDay) % minutesPerDay
+    val hour = normalized / 60
+    val minute = normalized % 60
     return LocalTime.of(hour, minute).format(activeTimeFormatter(use24Hour))
 }
 

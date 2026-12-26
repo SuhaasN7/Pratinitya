@@ -1780,6 +1780,7 @@ fun AddTaskComposerOverlay(
                                                 }
                                             }
                                         }
+                                        ExactAlarmPermissionBanner()
                                     }
 
                                     InsetRowDivider()

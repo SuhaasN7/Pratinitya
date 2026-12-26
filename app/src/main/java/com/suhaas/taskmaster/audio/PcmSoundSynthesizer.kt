@@ -30,8 +30,13 @@ object PcmSoundSynthesizer {
     fun synthesizeCompletion(style: CompletionSoundStyle): ShortArray = when (style) {
         CompletionSoundStyle.BUBBLE_POP -> synthesizeBubblePop()
         CompletionSoundStyle.WARM_POP -> synthesizeWarmPop()
+        CompletionSoundStyle.WATER_DROP -> synthesizeWaterDrop()
         CompletionSoundStyle.GLASS_CHIME -> synthesizeGlassChime()
         CompletionSoundStyle.MARIMBA -> synthesizeMarimba()
+        CompletionSoundStyle.KALIMBA -> synthesizeKalimba()
+        CompletionSoundStyle.SPARKLE -> synthesizeSparkle()
+        CompletionSoundStyle.CELESTA -> synthesizeCelesta()
+        CompletionSoundStyle.BAMBOO_TAP -> synthesizeBambooTap()
         CompletionSoundStyle.OFF -> ShortArray(0)
     }
 
@@ -134,6 +139,113 @@ object PcmSoundSynthesizer {
         // Note 2: E5 (659.25 Hz)
         mixTone(buffer, startMs = 58, durationMs = 150, freqHz = 659.25, gain = 0.62, attackMs = 2.5, decayRate = 5.8)
         mixTone(buffer, startMs = 58, durationMs = 45, freqHz = 2637.0, gain = 0.14, attackMs = 1.5, decayRate = 12.0)
+        return finalizePcm(buffer)
+    }
+
+    /**
+     * Water Drop — clean upward liquid droplet plink with light splash overtone.
+     */
+    fun synthesizeWaterDrop(): ShortArray {
+        val buffer = DoubleArray(msToSamples(155))
+        mixPitchGlide(
+            target = buffer,
+            startMs = 0,
+            durationMs = 70,
+            startHz = 560.0,
+            endHz = 1480.0,
+            gain = 0.62,
+            attackMs = 3.0,
+            decayRate = 5.6,
+            harmonic2 = 0.08
+        )
+        mixPitchGlide(
+            target = buffer,
+            startMs = 38,
+            durationMs = 72,
+            startHz = 1380.0,
+            endHz = 1780.0,
+            gain = 0.24,
+            attackMs = 3.5,
+            decayRate = 6.2,
+            harmonic2 = 0.05
+        )
+        return finalizePcm(buffer)
+    }
+
+    /**
+     * Kalimba — plucked thumb-piano two-note interval (G5 -> B5) with crisp metallic tine attack.
+     */
+    fun synthesizeKalimba(): ShortArray {
+        val buffer = DoubleArray(msToSamples(265))
+        // Note 1: G5 (783.99 Hz)
+        mixTone(buffer, startMs = 0, durationMs = 140, freqHz = 783.99, gain = 0.50, attackMs = 2.0, decayRate = 6.2)
+        mixTone(buffer, startMs = 0, durationMs = 34, freqHz = 2289.0, gain = 0.15, attackMs = 1.0, decayRate = 11.5)
+        mixTone(buffer, startMs = 0, durationMs = 90, freqHz = 1567.98, gain = 0.10, attackMs = 2.0, decayRate = 8.0)
+        // Note 2: B5 (987.77 Hz)
+        mixTone(buffer, startMs = 64, durationMs = 195, freqHz = 987.77, gain = 0.56, attackMs = 2.0, decayRate = 5.2)
+        mixTone(buffer, startMs = 64, durationMs = 40, freqHz = 2884.0, gain = 0.14, attackMs = 1.0, decayRate = 11.0)
+        mixTone(buffer, startMs = 64, durationMs = 110, freqHz = 1975.53, gain = 0.10, attackMs = 2.0, decayRate = 7.6)
+        return finalizePcm(buffer)
+    }
+
+    /**
+     * Sparkle — bright quick 3-note rising major triad (C6 -> E6 -> G6).
+     */
+    fun synthesizeSparkle(): ShortArray {
+        val buffer = DoubleArray(msToSamples(280))
+        val notes = listOf(
+            Triple(0, 1046.50, 0.38),
+            Triple(46, 1318.51, 0.40),
+            Triple(92, 1567.98, 0.46)
+        )
+        notes.forEach { (startMs, freq, gain) ->
+            val dur = (265 - startMs).coerceAtLeast(120)
+            mixTone(buffer, startMs = startMs, durationMs = dur, freqHz = freq, gain = gain, attackMs = 2.5, decayRate = 5.6)
+            mixTone(buffer, startMs = startMs, durationMs = (dur * 0.6).roundToInt(), freqHz = freq * 2.0, gain = gain * 0.18, attackMs = 2.0, decayRate = 8.2)
+        }
+        return finalizePcm(buffer)
+    }
+
+    /**
+     * Celesta — airy bell-like fifth shimmer (A5 -> E6).
+     */
+    fun synthesizeCelesta(): ShortArray {
+        val buffer = DoubleArray(msToSamples(320))
+        mixTone(buffer, startMs = 0, durationMs = 260, freqHz = 880.0, gain = 0.40, attackMs = 4.0, decayRate = 4.6)
+        mixTone(buffer, startMs = 0, durationMs = 150, freqHz = 1760.0, gain = 0.12, attackMs = 3.0, decayRate = 7.0)
+        mixTone(buffer, startMs = 42, durationMs = 265, freqHz = 1318.51, gain = 0.42, attackMs = 4.0, decayRate = 4.5)
+        mixTone(buffer, startMs = 42, durationMs = 150, freqHz = 2637.02, gain = 0.10, attackMs = 3.0, decayRate = 7.5)
+        return finalizePcm(buffer)
+    }
+
+    /**
+     * Bamboo Tap — ultra-minimal dry resonant woody double-click.
+     */
+    fun synthesizeBambooTap(): ShortArray {
+        val buffer = DoubleArray(msToSamples(105))
+        mixPitchGlide(
+            target = buffer,
+            startMs = 0,
+            durationMs = 38,
+            startHz = 690.0,
+            endHz = 580.0,
+            gain = 0.58,
+            attackMs = 1.5,
+            decayRate = 9.2,
+            harmonic2 = 0.14
+        )
+        mixTone(buffer, startMs = 0, durationMs = 22, freqHz = 1340.0, gain = 0.16, attackMs = 1.0, decayRate = 13.0)
+        mixPitchGlide(
+            target = buffer,
+            startMs = 38,
+            durationMs = 42,
+            startHz = 860.0,
+            endHz = 790.0,
+            gain = 0.44,
+            attackMs = 1.5,
+            decayRate = 8.8,
+            harmonic2 = 0.10
+        )
         return finalizePcm(buffer)
     }
 

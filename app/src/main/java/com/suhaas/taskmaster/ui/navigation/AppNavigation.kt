@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -46,6 +47,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.suhaas.taskmaster.audio.LocalFeedbackManager
 import com.suhaas.taskmaster.audio.SoundCue
+import com.suhaas.taskmaster.notification.ExactAlarmPermissionHelper
 import com.suhaas.taskmaster.domain.model.DefaultStartScreen
 import com.suhaas.taskmaster.domain.model.FocusTimerStyle
 import com.suhaas.taskmaster.domain.model.PomodoroPhase
@@ -152,11 +154,20 @@ fun AppNavigation(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val appContext = LocalContext.current
+    var hadExactAlarmPermission by remember {
+        mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(appContext))
+    }
 
-    DisposableEffect(lifecycleOwner, viewModel) {
+    DisposableEffect(lifecycleOwner, viewModel, appContext) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshCurrentDate()
+                val nowAllowed = ExactAlarmPermissionHelper.canScheduleExactAlarms(appContext)
+                if (!hadExactAlarmPermission && nowAllowed) {
+                    viewModel.rescheduleActiveReminders()
+                }
+                hadExactAlarmPermission = nowAllowed
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

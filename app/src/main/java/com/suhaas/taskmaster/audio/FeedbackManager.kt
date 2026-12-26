@@ -64,16 +64,17 @@ class AndroidFeedbackManager @Inject constructor(
     override fun playCue(cue: SoundCue) {
         val prefs = preferencesRepository.preferences.value
         val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        val willPlayAudio = prefs.completionSoundStyle != CompletionSoundStyle.OFF &&
+            ringerMode == AudioManager.RINGER_MODE_NORMAL
 
-        // Haptics run in Normal and Vibrate modes, never in Silent mode.
-        if (prefs.hapticsEnabled && ringerMode != AudioManager.RINGER_MODE_SILENT) {
+        // Avoid vibrating at the exact instant a completion tune plays (on real phones the motor
+        // masks crisp audio); fall back to haptic when sound is Off or phone is in Vibrate mode.
+        if (shouldTriggerHapticForCue(cue, willPlayAudio, prefs.hapticsEnabled, ringerMode)) {
             triggerHapticForCue(cue)
         }
 
         // Synthesized audio runs only in Normal ringer mode and when sound isn't Off.
-        if (prefs.completionSoundStyle != CompletionSoundStyle.OFF &&
-            ringerMode == AudioManager.RINGER_MODE_NORMAL
-        ) {
+        if (willPlayAudio) {
             val cacheKey = if (cue == SoundCue.TASK_COMPLETE) {
                 "complete_${prefs.completionSoundStyle.name}"
             } else {
@@ -92,10 +93,11 @@ class AndroidFeedbackManager @Inject constructor(
     override fun previewCompletionSound(style: CompletionSoundStyle) {
         val prefs = preferencesRepository.preferences.value
         val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-        if (prefs.hapticsEnabled && ringerMode != AudioManager.RINGER_MODE_SILENT) {
+        val willPlayAudio = style != CompletionSoundStyle.OFF && ringerMode == AudioManager.RINGER_MODE_NORMAL
+        if (shouldTriggerHapticForCue(SoundCue.TASK_COMPLETE, willPlayAudio, prefs.hapticsEnabled, ringerMode)) {
             triggerHapticForCue(SoundCue.TASK_COMPLETE)
         }
-        if (style == CompletionSoundStyle.OFF || ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        if (!willPlayAudio) return
         val cacheKey = "complete_${style.name}"
         audioScope.launch {
             val pcm = pcmCache.getOrPut(cacheKey) {
@@ -236,5 +238,24 @@ class AndroidFeedbackManager @Inject constructor(
 
     companion object {
         private const val TAG = "FeedbackManager"
+
+        /**
+         * Determines whether haptics should fire for [cue].
+         * When a task completion tune or All-Today-Done chord is actively playing audio,
+         * skip the vibration motor so it doesn't mask the sound on phone speakers;
+         * vibrate instead when sound is Off or the device is in Vibrate mode.
+         */
+        internal fun shouldTriggerHapticForCue(
+            cue: SoundCue,
+            willPlayAudio: Boolean,
+            hapticsEnabled: Boolean,
+            ringerMode: Int
+        ): Boolean {
+            if (!hapticsEnabled || ringerMode == AudioManager.RINGER_MODE_SILENT) return false
+            if (willPlayAudio && (cue == SoundCue.TASK_COMPLETE || cue == SoundCue.ALL_TODAY_DONE)) {
+                return false
+            }
+            return true
+        }
     }
 }

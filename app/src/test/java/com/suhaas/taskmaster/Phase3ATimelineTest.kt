@@ -8,6 +8,7 @@ import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.domain.model.TodayViewMode
 import com.suhaas.taskmaster.domain.timeline.TimelineEntry
 import com.suhaas.taskmaster.domain.timeline.TodayTimelineEngine
+import com.suhaas.taskmaster.ui.screens.formatTimeMinutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -94,6 +95,45 @@ class Phase3ATimelineTest {
         assertEquals(listOf("Pay bill", "Read tonight"), snap.unscheduledTasks.map { it.title })
         assertEquals(5, snap.openCount)
         assertEquals(0, snap.completedCount)
+    }
+
+    @Test
+    fun overlappingBlocksReportOverlapMinutesAndIgnoreCompletedBlocks() {
+        val completedMillis = LocalDate.ofEpochDay(today).atTime(9, 5).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val list = listOf(
+            // Completed 09:00-10:00 should NOT flag 09:30-10:00 as overlapping
+            task(1, "Finished block", startMins = 9 * 60, endMins = 10 * 60, status = TaskStatus.COMPLETED, completedAt = completedMillis),
+            task(2, "Next block", startMins = 9 * 60 + 30, endMins = 10 * 60),
+            // Same-start overlap at 14:00 (14:00-14:45 vs 14:00-16:00) -> 45m overlap, NOT staggered
+            task(3, "Deep work", startMins = 14 * 60, endMins = 16 * 60),
+            task(4, "Client sync", startMins = 14 * 60, endMins = 14 * 60 + 45),
+            // Staggered overlap at 14:30 (14:30-15:00 inside 14:00-16:00) -> 30m overlap, staggered = true
+            task(5, "Quick call", startMins = 14 * 60 + 30, endMins = 15 * 60)
+        )
+
+        val snap = TodayTimelineEngine.buildForDay(
+            allTasks = list,
+            targetEpochDay = today,
+            todayEpochDay = today,
+            currentMinuteOfDay = 14 * 60 + 15,
+            zoneId = zone
+        )
+
+        val blocks = snap.entries.filterIsInstance<TimelineEntry.Block>().map { it.block }
+        val nextBlock = blocks.first { it.task.title == "Next block" }
+        assertEquals(0, nextBlock.overlapMinutes)
+        assertFalse(nextBlock.isStaggeredOverlap)
+
+        val deepWork = blocks.first { it.task.title == "Deep work" }
+        val clientSync = blocks.first { it.task.title == "Client sync" }
+        // Client sync (ends 14:45) sorts before Deep work (ends 16:00), so Deep work overlaps Client sync by 45m (same-start -> not staggered)
+        assertEquals(0, clientSync.overlapMinutes)
+        assertEquals(45, deepWork.overlapMinutes)
+        assertFalse(deepWork.isStaggeredOverlap)
+
+        val quickCall = blocks.first { it.task.title == "Quick call" }
+        assertEquals(30, quickCall.overlapMinutes)
+        assertTrue(quickCall.isStaggeredOverlap)
     }
 
     @Test
@@ -224,13 +264,26 @@ class Phase3ATimelineTest {
     }
 
     @Test
-    fun midnightBoundaryDurationClampsAndFormatsProperly() {
+    fun midnightBoundaryDurationComputesTrueRemainingAndFormatsProperly() {
         val startOnlyLateTask = task(1, "Late deploy", startMins = 23 * 60 + 45, endMins = null)
         assertNull(TodayTimelineEngine.resolveEndMinutes(startOnlyLateTask))
 
         val crossMidnightTask = task(2, "Overnight build", startMins = 23 * 60 + 45, endMins = 15)
             .copy(endDateEpochDay = tomorrow)
-        assertEquals(24 * 60, TodayTimelineEngine.resolveEndMinutes(crossMidnightTask))
+        assertEquals(24 * 60 + 15, TodayTimelineEngine.resolveEndMinutes(crossMidnightTask))
+        assertEquals("00:15", formatTimeMinutes(24 * 60 + 15, use24Hour = true))
+
+        val snap = TodayTimelineEngine.buildForDay(
+            allTasks = listOf(crossMidnightTask),
+            targetEpochDay = today,
+            todayEpochDay = today,
+            currentMinuteOfDay = 23 * 60 + 50,
+            zoneId = zone
+        )
+        val active = (snap.entries.single() as TimelineEntry.Block).block
+        assertTrue(active.isNow)
+        assertEquals(30, active.durationMinutes)
+        assertEquals(25, active.remainingMinutes)
 
         assertEquals("0m", TodayTimelineEngine.formatDurationShort(0))
         assertEquals("30m", TodayTimelineEngine.formatDurationShort(30))
