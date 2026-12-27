@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TaskMaster"
+rootProject.name = "Pratinitya"
 include(":app")
