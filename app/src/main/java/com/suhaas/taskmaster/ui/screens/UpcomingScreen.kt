@@ -55,6 +55,9 @@ fun UpcomingScreen(
         onCreateArea = { title, cb -> viewModel.addArea(title, onCreated = cb) },
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
         defaultBucket = ScheduleBucket.SCHEDULED,
+        canReorderPair = { a, b ->
+            a.isCompleted == b.isCompleted && a.scheduledTimeMinutes == b.scheduledTimeMinutes
+        },
         onBulkMoveToToday = viewModel::bulkMoveToToday,
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
@@ -67,12 +70,23 @@ fun UpcomingScreen(
         onStartTaskFocus = onStartTaskFocus,
         onOpenFocusTimer = onOpenFocusTimer,
         onAddTask = { draft ->
+            val isUnscheduledBucket = draft.scheduleBucket == ScheduleBucket.SOMEDAY ||
+                draft.scheduleBucket == ScheduleBucket.INBOX
             val tomorrowEpochDay = todayDate.plusDays(1).toEpochDay()
             viewModel.addTaskDraft(
-                draft.copy(
-                    scheduledDateEpochDay = draft.scheduledDateEpochDay ?: tomorrowEpochDay,
-                    scheduleBucket = if (draft.scheduledDateEpochDay == null) ScheduleBucket.SCHEDULED else draft.scheduleBucket
-                )
+                if (isUnscheduledBucket) {
+                    draft.copy(
+                        scheduledDateEpochDay = null,
+                        scheduledTimeMinutes = null,
+                        endDateEpochDay = null,
+                        endTimeMinutes = null
+                    )
+                } else {
+                    draft.copy(
+                        scheduledDateEpochDay = draft.scheduledDateEpochDay ?: tomorrowEpochDay,
+                        scheduleBucket = if (draft.scheduledDateEpochDay == null) ScheduleBucket.SCHEDULED else draft.scheduleBucket
+                    )
+                }
             )
         },
         sectionsProvider = { filteredTasks ->

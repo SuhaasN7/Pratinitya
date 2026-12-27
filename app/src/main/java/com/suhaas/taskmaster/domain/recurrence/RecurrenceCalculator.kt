@@ -76,7 +76,11 @@ object RecurrenceCalculator {
             val desiredDay = (dayOfMonth ?: base.dayOfMonth).coerceIn(1, targetMonth.lengthOfMonth())
             targetMonth.withDayOfMonth(desiredDay)
         }
-        RecurrenceFrequency.YEARLY -> base.plusYears(interval)
+        RecurrenceFrequency.YEARLY -> {
+            val targetYear = base.plusYears(interval)
+            val desiredDay = (dayOfMonth ?: base.dayOfMonth).coerceIn(1, targetYear.lengthOfMonth())
+            targetYear.withDayOfMonth(desiredDay)
+        }
     }
 
     private fun nextWeeklyDate(

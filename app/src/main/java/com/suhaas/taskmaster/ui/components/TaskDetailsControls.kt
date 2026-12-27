@@ -565,9 +565,11 @@ internal fun AreaProjectPickerSheet(
     var createMode by remember { mutableStateOf(PickerCreateMode.NONE) }
     var newName by remember { mutableStateOf("") }
     var newProjectParentAreaId by remember { mutableStateOf<Long?>(selectedAreaId) }
+    var isSubmittingCreate by remember { mutableStateOf(false) }
     val createFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(createMode) {
+        isSubmittingCreate = false
         if (createMode != PickerCreateMode.NONE) {
             runCatching { createFocusRequester.requestFocus() }
         }
@@ -578,7 +580,8 @@ internal fun AreaProjectPickerSheet(
 
     fun submitCreate() {
         val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
+        if (isSubmittingCreate || trimmed.isEmpty()) return
+        isSubmittingCreate = true
         when (createMode) {
             PickerCreateMode.AREA -> {
                 onCreateArea(trimmed) { createdId ->
@@ -593,7 +596,9 @@ internal fun AreaProjectPickerSheet(
                     onDismiss()
                 }
             }
-            PickerCreateMode.NONE -> Unit
+            PickerCreateMode.NONE -> {
+                isSubmittingCreate = false
+            }
         }
     }
 
@@ -794,7 +799,7 @@ internal fun AreaProjectPickerSheet(
 
                         Button(
                             onClick = { submitCreate() },
-                            enabled = newName.isNotBlank(),
+                            enabled = !isSubmittingCreate && newName.isNotBlank(),
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -1013,7 +1018,12 @@ internal fun CustomReminderDateTimePicker(
     } else {
         val defaultTime = remember(activeDay) {
             if (activeDay == todayDay) {
-                java.time.LocalTime.now().plusHours(1)
+                val nowTime = java.time.LocalTime.now()
+                if (nowTime.hour >= 23) {
+                    java.time.LocalTime.of(23, 59)
+                } else {
+                    nowTime.plusHours(1)
+                }
             } else {
                 java.time.LocalTime.of(9, 0)
             }
@@ -1045,9 +1055,15 @@ fun TagSelectorSection(
     availableTagNames: List<String>,
     selectedTagNames: List<String>,
     onToggleTagName: (String) -> Unit,
-    onCreateTagName: (String) -> Unit
+    onCreateTagName: (String) -> Unit,
+    inputText: String? = null,
+    onInputTextChange: ((String) -> Unit)? = null
 ) {
-    var inputText by remember { mutableStateOf("") }
+    var internalInputText by remember { mutableStateOf("") }
+    val currentInput = inputText ?: internalInputText
+    val setInput: (String) -> Unit = { next ->
+        if (onInputTextChange != null) onInputTextChange(next) else internalInputText = next
+    }
     val allDistinctNames = remember(availableTagNames, selectedTagNames) {
         (selectedTagNames + availableTagNames)
             .map { Tag.normalizeName(it) }
@@ -1087,7 +1103,7 @@ fun TagSelectorSection(
                 modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
             ) {
                 Box(modifier = Modifier.weight(1f)) {
-                    if (inputText.isEmpty()) {
+                    if (currentInput.isEmpty()) {
                         Text(
                             text = "Add a tag (e.g. errands, 5min)...",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1095,8 +1111,8 @@ fun TagSelectorSection(
                         )
                     }
                     androidx.compose.foundation.text.BasicTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
+                        value = currentInput,
+                        onValueChange = { setInput(it) },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface
                         ),
@@ -1107,17 +1123,17 @@ fun TagSelectorSection(
                         ),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                             onDone = {
-                                val normalized = Tag.normalizeName(inputText)
+                                val normalized = Tag.normalizeName(currentInput)
                                 if (normalized.isNotEmpty()) {
                                     onCreateTagName(normalized)
-                                    inputText = ""
+                                    setInput("")
                                 }
                             }
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                val normalizedPreview = Tag.normalizeName(inputText)
+                val normalizedPreview = Tag.normalizeName(currentInput)
                 val canAdd = normalizedPreview.isNotEmpty()
                 val addBg = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
                 val addTint = if (canAdd) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
@@ -1129,7 +1145,7 @@ fun TagSelectorSection(
                         .background(addBg)
                         .clickable(enabled = canAdd) {
                             onCreateTagName(normalizedPreview)
-                            inputText = ""
+                            setInput("")
                         }
                 ) {
                     Icon(

@@ -21,6 +21,7 @@ import com.suhaas.taskmaster.data.local.relation.ProjectWithDetails
 import com.suhaas.taskmaster.data.local.relation.TaskDetails
 import com.suhaas.taskmaster.data.repository.TaskRepository
 import com.suhaas.taskmaster.domain.model.Priority
+import com.suhaas.taskmaster.domain.model.ScheduleBucket
 import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.domain.model.TimeSessionStatus
 import kotlinx.coroutines.flow.Flow
@@ -90,6 +91,7 @@ internal fun createTestRepository(
     reminderDao: FakeReminderDao = FakeReminderDao(),
     attachmentDao: FakeAttachmentDao = FakeAttachmentDao(),
     timeSessionDao: FakeTimeSessionDao = FakeTimeSessionDao(),
+    tagDao: com.suhaas.taskmaster.data.local.dao.TagDao = com.suhaas.taskmaster.data.local.dao.NoOpTagDao,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.NoOp
 ) = TaskRepository(
     taskDao = taskDao,
@@ -99,6 +101,7 @@ internal fun createTestRepository(
     reminderDao = reminderDao,
     attachmentDao = attachmentDao,
     timeSessionDao = timeSessionDao,
+    tagDao = tagDao,
     transactionRunner = transactionRunner
 )
 
@@ -176,7 +179,8 @@ internal class FakeTaskDao(
             candidate.deletedAt == null &&
             candidate.id != excludeTaskId &&
             (candidate.parentTemplateId == templateId || candidate.id == templateId) &&
-            (candidate.status == TaskStatus.OPEN || candidate.scheduledDateEpochDay == nextEpochDay)
+            (candidate.scheduledDateEpochDay == nextEpochDay ||
+                (candidate.status == TaskStatus.OPEN && (candidate.scheduledDateEpochDay ?: Long.MIN_VALUE) > nextEpochDay))
     }
 
     override suspend fun insertTask(task: TaskEntity): Long {
@@ -216,6 +220,32 @@ internal class FakeTaskDao(
         val idSet = taskIds.toSet()
         tasks.value = tasks.value.map {
             if (it.id in idSet) it.copy(deletedAt = null, updatedAt = updatedAt) else it
+        }
+    }
+
+    override suspend fun updateAreaForProjectTasks(projectId: Long, newAreaId: Long?, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.projectId == projectId) it.copy(areaId = newAreaId, updatedAt = updatedAt) else it
+        }
+    }
+
+    override suspend fun moveDirectAreaAnytimeTasksToInbox(areaId: Long, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.areaId == areaId && it.projectId == null && it.scheduleBucket == ScheduleBucket.ANYTIME) {
+                it.copy(scheduleBucket = ScheduleBucket.INBOX, updatedAt = updatedAt)
+            } else {
+                it
+            }
+        }
+    }
+
+    override suspend fun moveProjectAnytimeTasksToInbox(projectId: Long, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.projectId == projectId && it.areaId == null && it.scheduleBucket == ScheduleBucket.ANYTIME) {
+                it.copy(scheduleBucket = ScheduleBucket.INBOX, updatedAt = updatedAt)
+            } else {
+                it
+            }
         }
     }
 
@@ -338,8 +368,12 @@ internal class FakeReminderDao : ReminderDao {
 
     override fun getRemindersForTask(taskId: Long): Flow<List<ReminderEntity>> =
         items.map { list -> list.filter { it.taskId == taskId } }
+    override suspend fun getRemindersForTaskOnce(taskId: Long): List<ReminderEntity> =
+        items.value.filter { it.taskId == taskId }.sortedBy { it.triggerAtMillis }
     override suspend fun getReminderById(reminderId: Long): ReminderEntity? =
         items.value.find { it.id == reminderId }
+    override suspend fun getAllEnabledReminders(): List<ReminderEntity> =
+        items.value.filter { it.isEnabled }.sortedBy { it.triggerAtMillis }
     override suspend fun getActiveFutureReminders(nowMillis: Long): List<ReminderEntity> =
         items.value
             .filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > nowMillis }
@@ -417,6 +451,11 @@ internal class FakeTimeSessionDao : TimeSessionDao {
     override suspend fun updateSession(session: TimeSessionEntity) {
         items.value = items.value.map { if (it.id == session.id) session else it }
     }
+    override suspend fun detachTaskFromSessions(taskId: Long) {
+        items.value = items.value.map { if (it.taskId == taskId) it.copy(taskId = null) else it }
+    }
+    override suspend fun detachTrashedTasksFromSessions() = Unit
+    override suspend fun detachExpiredTrashedTasksFromSessions(cutoffMillis: Long) = Unit
     override suspend fun deleteSession(session: TimeSessionEntity) {
         items.value = items.value.filterNot { it.id == session.id }
     }

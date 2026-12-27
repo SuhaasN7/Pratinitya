@@ -215,7 +215,8 @@ object WidgetDataLoader {
         }
         val focusedSecondsToday = allSessions
             .filter { session ->
-                (session.phase == PomodoroPhase.FOCUS || session.phase == PomodoroPhase.FREE_TRACK) &&
+                session.status != com.suhaas.taskmaster.domain.model.TimeSessionStatus.CANCELED &&
+                    (session.phase == PomodoroPhase.FOCUS || session.phase == PomodoroPhase.FREE_TRACK) &&
                     Instant.ofEpochMilli(session.startedAtMillis).atZone(zoneId).toLocalDate().toEpochDay() == todayEpochDay
             }
             .sumOf { it.elapsedSeconds }

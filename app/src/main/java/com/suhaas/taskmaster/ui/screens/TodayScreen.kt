@@ -104,6 +104,20 @@ fun TodayScreen(
     var pendingGapStartMinutes by remember { mutableStateOf<Int?>(null) }
     var pendingGapEndMinutes by remember { mutableStateOf<Int?>(null) }
 
+    LaunchedEffect(overdueTasks.isEmpty()) {
+        if (overdueTasks.isEmpty()) {
+            showOverdueReviewSheet = false
+        }
+    }
+
+    LaunchedEffect(externalQuickAddNonce) {
+        if (externalQuickAddNonce != null) {
+            selectedTimelineEpochDay = todayEpochDay
+            pendingGapStartMinutes = null
+            pendingGapEndMinutes = null
+        }
+    }
+
     // Keep live "Up Now" indicator aligned to the exact :00 minute boundary and fresh on resume
     val lifecycleOwner = LocalLifecycleOwner.current
     var currentMinuteOfDay by remember {
@@ -185,6 +199,15 @@ fun TodayScreen(
         onSetPriority = viewModel::setPriority,
         onStartTaskFocus = { task -> onStartTaskFocus(task, null) },
         onOpenFocusTimer = onOpenFocusTimer,
+        allowSelection = viewMode == TodayViewMode.LIST,
+        allowPriorityFilter = viewMode == TodayViewMode.LIST,
+        onComposerDismissed = {
+            pendingGapStartMinutes = null
+            pendingGapEndMinutes = null
+        },
+        canReorderPair = { a, b ->
+            a.isCompleted == b.isCompleted && a.scheduledTimeMinutes == b.scheduledTimeMinutes
+        },
         externalQuickAddNonce = activeQuickAddNonce,
         onConsumeExternalQuickAdd = {
             if (externalQuickAddNonce != null) {

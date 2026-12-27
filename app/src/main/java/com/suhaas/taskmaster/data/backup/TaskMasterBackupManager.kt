@@ -29,6 +29,8 @@ import com.suhaas.taskmaster.domain.model.TimeFormatPreference
 import com.suhaas.taskmaster.domain.model.TimeSessionStatus
 import com.suhaas.taskmaster.domain.model.TimeTrackingMode
 import com.suhaas.taskmaster.domain.model.TodayViewMode
+import com.suhaas.taskmaster.notification.FocusTimerController
+import com.suhaas.taskmaster.notification.NoOpFocusTimerController
 import com.suhaas.taskmaster.notification.ReminderScheduler
 import com.suhaas.taskmaster.widget.NoOpWidgetUpdater
 import com.suhaas.taskmaster.widget.WidgetUpdater
@@ -56,7 +58,8 @@ class TaskMasterBackupManager @Inject constructor(
     private val transactionRunner: DatabaseTransactionRunner,
     private val preferencesRepository: AppPreferencesRepository,
     private val reminderScheduler: ReminderScheduler,
-    private val widgetUpdater: WidgetUpdater = NoOpWidgetUpdater
+    private val widgetUpdater: WidgetUpdater = NoOpWidgetUpdater,
+    private val focusTimerController: FocusTimerController = NoOpFocusTimerController
 ) {
     suspend fun exportToJson(): Pair<String, BackupSummary> = withContext(Dispatchers.IO) {
         val areas = backupDao.getAllAreasOnce()
@@ -117,9 +120,40 @@ class TaskMasterBackupManager @Inject constructor(
         val taskTags = root.optJSONArray("taskTags").toList { it.toTaskTagCrossRef() }
         val restoredPrefs = root.optJSONObject("preferences")?.toAppPreferences()
 
-        // Cancel any currently scheduled reminders before replacing DB rows
+        // Stop any running Focus Timer service and cancel scheduled reminders before replacing DB rows
+        focusTimerController.stopTimer()
         val existingReminders = backupDao.getAllRemindersOnce()
         existingReminders.forEach { reminderScheduler.cancelReminder(it.id) }
+
+        // Sanitize all foreign-key references so partial/legacy backups never fail with SQLiteConstraintException
+        val areaIds = areas.mapTo(mutableSetOf()) { it.id }
+        val sanitizedProjects = projects.map { project ->
+            if (project.areaId != null && project.areaId !in areaIds) project.copy(areaId = null) else project
+        }
+        val projectIds = sanitizedProjects.mapTo(mutableSetOf()) { it.id }
+        val sanitizedHeadings = headings.filter { it.projectId in projectIds }
+        val headingIds = sanitizedHeadings.mapTo(mutableSetOf()) { it.id }
+        val taskIds = tasks.mapTo(mutableSetOf()) { it.id }
+        val sanitizedTasks = tasks.map { task ->
+            val validAreaId = task.areaId?.takeIf { it in areaIds }
+            val validProjectId = task.projectId?.takeIf { it in projectIds }
+            val validHeadingId = if (validProjectId != null) task.headingId?.takeIf { it in headingIds } else null
+            val validParentId = task.parentTemplateId?.takeIf { it != task.id && it in taskIds }
+            task.copy(
+                areaId = validAreaId,
+                projectId = validProjectId,
+                headingId = validHeadingId,
+                parentTemplateId = validParentId
+            )
+        }
+        val sanitizedSubtasks = subtasks.filter { it.taskId in taskIds }
+        val sanitizedReminders = reminders.filter { it.taskId in taskIds }
+        val sanitizedAttachments = attachments.filter { it.taskId in taskIds }
+        val sanitizedTimeSessions = timeSessions.map { session ->
+            if (session.taskId != null && session.taskId !in taskIds) session.copy(taskId = null) else session
+        }
+        val tagIds = tags.mapTo(mutableSetOf()) { it.id }
+        val sanitizedTaskTags = taskTags.filter { it.taskId in taskIds && it.tagId in tagIds }
 
         transactionRunner.runInTransaction {
             backupDao.clearTaskTags()
@@ -134,21 +168,32 @@ class TaskMasterBackupManager @Inject constructor(
             backupDao.clearAreas()
 
             if (areas.isNotEmpty()) backupDao.insertAreas(areas)
-            if (projects.isNotEmpty()) backupDao.insertProjects(projects)
-            if (headings.isNotEmpty()) backupDao.insertHeadings(headings)
+            if (sanitizedProjects.isNotEmpty()) backupDao.insertProjects(sanitizedProjects)
+            if (sanitizedHeadings.isNotEmpty()) backupDao.insertHeadings(sanitizedHeadings)
 
-            // Insert root tasks (parentTemplateId == null) before child tasks for FK safety
-            val rootTasks = tasks.filter { it.parentTemplateId == null }
-            val childTasks = tasks.filter { it.parentTemplateId != null }
-            if (rootTasks.isNotEmpty()) backupDao.insertTasks(rootTasks)
-            if (childTasks.isNotEmpty()) backupDao.insertTasks(childTasks)
+            // Insert tasks topologically (parents before children) so multi-level parentTemplateId chains succeed
+            val insertedTaskIds = mutableSetOf<Long>()
+            var remaining = sanitizedTasks
+            while (remaining.isNotEmpty()) {
+                val (ready, deferred) = remaining.partition {
+                    it.parentTemplateId == null || it.parentTemplateId in insertedTaskIds
+                }
+                if (ready.isEmpty()) {
+                    // Break any cycle safely by clearing parentTemplateId on remaining rows
+                    backupDao.insertTasks(deferred.map { it.copy(parentTemplateId = null) })
+                    break
+                }
+                backupDao.insertTasks(ready)
+                insertedTaskIds.addAll(ready.map { it.id })
+                remaining = deferred
+            }
 
-            if (subtasks.isNotEmpty()) backupDao.insertSubtasks(subtasks)
-            if (reminders.isNotEmpty()) backupDao.insertReminders(reminders)
-            if (attachments.isNotEmpty()) backupDao.insertAttachments(attachments)
-            if (timeSessions.isNotEmpty()) backupDao.insertTimeSessions(timeSessions)
+            if (sanitizedSubtasks.isNotEmpty()) backupDao.insertSubtasks(sanitizedSubtasks)
+            if (sanitizedReminders.isNotEmpty()) backupDao.insertReminders(sanitizedReminders)
+            if (sanitizedAttachments.isNotEmpty()) backupDao.insertAttachments(sanitizedAttachments)
+            if (sanitizedTimeSessions.isNotEmpty()) backupDao.insertTimeSessions(sanitizedTimeSessions)
             if (tags.isNotEmpty()) backupDao.insertTags(tags)
-            if (taskTags.isNotEmpty()) backupDao.insertTaskTags(taskTags)
+            if (sanitizedTaskTags.isNotEmpty()) backupDao.insertTaskTags(sanitizedTaskTags)
         }
 
         restoredPrefs?.let {
@@ -160,8 +205,8 @@ class TaskMasterBackupManager @Inject constructor(
 
         // Reschedule active future reminders for open tasks
         val now = System.currentTimeMillis()
-        val taskById = tasks.associateBy { it.id }
-        reminders.filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }.forEach { rem ->
+        val taskById = sanitizedTasks.associateBy { it.id }
+        sanitizedReminders.filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }.forEach { rem ->
             val task = taskById[rem.taskId]
             if (task != null && task.status == TaskStatus.OPEN && task.deletedAt == null) {
                 reminderScheduler.scheduleReminder(
@@ -174,11 +219,11 @@ class TaskMasterBackupManager @Inject constructor(
         }
 
         BackupSummary(
-            tasksCount = tasks.count { !it.isRecurringTemplate },
+            tasksCount = sanitizedTasks.count { !it.isRecurringTemplate },
             areasCount = areas.size,
-            projectsCount = projects.size,
-            subtasksCount = subtasks.size,
-            remindersCount = reminders.size
+            projectsCount = sanitizedProjects.size,
+            subtasksCount = sanitizedSubtasks.size,
+            remindersCount = sanitizedReminders.size
         )
     }
 
@@ -213,7 +258,9 @@ class TaskMasterBackupManager @Inject constructor(
     }
 
     private fun JSONObject.toAppPreferences() = AppPreferences(
-        themeMode = optString("themeMode").let { runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.SYSTEM) },
+        themeMode = optString("themeMode")
+            .let { runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.SYSTEM) }
+            .let { if (it == AppThemeMode.E_INK) AppThemeMode.SYSTEM else it },
         timeFormat = optString("timeFormat").let { runCatching { TimeFormatPreference.valueOf(it) }.getOrDefault(TimeFormatPreference.SYSTEM) },
         startOfWeek = optString("startOfWeek").let { runCatching { StartOfWeekPreference.valueOf(it) }.getOrDefault(StartOfWeekPreference.MONDAY) },
         defaultStartScreen = optString("defaultStartScreen").let { runCatching { DefaultStartScreen.valueOf(it) }.getOrDefault(DefaultStartScreen.INBOX) },

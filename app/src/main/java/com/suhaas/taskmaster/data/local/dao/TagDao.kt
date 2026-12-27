@@ -27,6 +27,9 @@ interface TagDao {
     @Delete
     suspend fun deleteTag(tag: TagEntity)
 
+    @Query("SELECT tagId FROM task_tags WHERE taskId = :taskId")
+    suspend fun getTagIdsForTask(taskId: Long): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTaskTagCrossRef(crossRef: TaskTagCrossRef)
 
@@ -43,6 +46,7 @@ object NoOpTagDao : TagDao {
     override suspend fun findByNameIgnoreCase(name: String): TagEntity? = null
     override suspend fun insertTag(tag: TagEntity): Long = -1L
     override suspend fun deleteTag(tag: TagEntity) = Unit
+    override suspend fun getTagIdsForTask(taskId: Long): List<Long> = emptyList()
     override suspend fun insertTaskTagCrossRef(crossRef: TaskTagCrossRef) = Unit
     override suspend fun deleteTaskTagCrossRef(taskId: Long, tagId: Long) = Unit
     override suspend fun clearTagsForTask(taskId: Long) = Unit

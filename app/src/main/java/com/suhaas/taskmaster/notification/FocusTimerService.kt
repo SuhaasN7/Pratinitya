@@ -32,6 +32,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 /**
@@ -55,56 +57,71 @@ class FocusTimerService : Service() {
     lateinit var widgetUpdater: WidgetUpdater
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commandMutex = Mutex()
     private var completionJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         ensureChannels(this)
-        when (intent?.action) {
+        when (intent.action) {
             ACTION_PAUSE -> {
                 serviceScope.launch {
-                    val active = repository.getActiveTimeSessionOnce()
-                    if (active != null && active.status == TimeSessionStatus.RUNNING) {
-                        val now = clockProvider.nowMillis()
-                        repository.updateTimeSession(
-                            active.copy(
-                                status = TimeSessionStatus.PAUSED,
-                                elapsedSeconds = active.computeElapsedSeconds(now)
+                    commandMutex.withLock {
+                        val active = repository.getActiveTimeSessionOnce()
+                        if (active != null && active.status == TimeSessionStatus.RUNNING) {
+                            val now = clockProvider.nowMillis()
+                            repository.updateTimeSession(
+                                active.copy(
+                                    status = TimeSessionStatus.PAUSED,
+                                    elapsedSeconds = active.computeElapsedSeconds(now)
+                                )
                             )
-                        )
+                        }
+                        stopForegroundAndSelf()
                     }
-                    stopForegroundAndSelf()
                 }
             }
 
             ACTION_COMPLETE -> {
                 serviceScope.launch {
-                    val active = repository.getActiveTimeSessionOnce()
-                    if (active != null) {
-                        val now = clockProvider.nowMillis()
-                        repository.updateTimeSession(
-                            active.copy(
-                                status = TimeSessionStatus.COMPLETED,
-                                elapsedSeconds = active.computeElapsedSeconds(now),
-                                endedAtMillis = now
+                    commandMutex.withLock {
+                        val active = repository.getActiveTimeSessionOnce()
+                        if (active != null) {
+                            val now = clockProvider.nowMillis()
+                            repository.updateTimeSession(
+                                active.copy(
+                                    status = TimeSessionStatus.COMPLETED,
+                                    elapsedSeconds = active.computeElapsedSeconds(now),
+                                    endedAtMillis = now
+                                )
                             )
-                        )
+                            widgetUpdater.refreshAllWidgets()
+                        }
+                        stopForegroundAndSelf()
                     }
-                    stopForegroundAndSelf()
                 }
             }
 
             else -> {
-                val hintTitle = intent?.getStringExtra(EXTRA_TASK_TITLE)
+                val hintTitle = intent.getStringExtra(EXTRA_TASK_TITLE)
                 // Immediately satisfy startForegroundService() contract on API 26+.
-                promoteToForeground(buildPlaceholderNotification(hintTitle))
+                if (!promoteToForeground(buildPlaceholderNotification(hintTitle))) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
-                    syncActiveSession(hintTitle)
+                    commandMutex.withLock {
+                        syncActiveSession(hintTitle)
+                    }
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private suspend fun syncActiveSession(hintTitle: String?) {
@@ -124,54 +141,75 @@ class FocusTimerService : Service() {
             return
         }
 
-        promoteToForeground(buildOngoingNotification(session, resolvedTitle, now))
+        if (!promoteToForeground(buildOngoingNotification(session, resolvedTitle, now))) {
+            stopForegroundAndSelf()
+            return
+        }
 
         val remainingMillis = session.remainingMillis(now)
         if (remainingMillis != null) {
+            // Schedule Doze-safe wakeup alarm so screen-off / deep sleep cannot freeze completion.
+            FocusTimerAlarmReceiver.scheduleWakeup(
+                context = this,
+                sessionId = session.id,
+                taskTitle = resolvedTitle,
+                triggerAtMillis = now + remainingMillis + 800L
+            )
             completionJob = serviceScope.launch {
                 // Slight cushion so foreground ViewModel handles completion first without double chime.
-                delay(remainingMillis + 350L)
-                val latest = repository.getActiveTimeSessionOnce()
-                if (latest != null && latest.id == session.id && latest.status == TimeSessionStatus.RUNNING) {
-                    finishPomodoro(latest, resolvedTitle)
-                } else {
-                    stopForegroundAndSelf()
+                delay(remainingMillis + 800L)
+                commandMutex.withLock {
+                    val latest = repository.getActiveTimeSessionOnce()
+                    if (latest != null && latest.id == session.id && latest.status == TimeSessionStatus.RUNNING) {
+                        finishPomodoro(latest, resolvedTitle)
+                    } else {
+                        stopForegroundAndSelf()
+                    }
                 }
             }
+        } else {
+            FocusTimerAlarmReceiver.cancelWakeup(this)
         }
     }
 
     private suspend fun finishPomodoro(session: TimeSession, taskTitle: String?) {
         val now = clockProvider.nowMillis()
-        val target = session.targetDurationSeconds ?: session.computeElapsedSeconds(now)
-        repository.updateTimeSession(
-            session.copy(
-                status = TimeSessionStatus.COMPLETED,
-                elapsedSeconds = target,
-                endedAtMillis = now
-            )
+        val completed = repository.completePomodoroSessionIfRunning(
+            sessionId = session.id,
+            completedAtMillis = now
         )
-        feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
-        widgetUpdater.refreshAllWidgets()
-        postCompletionAlert(session, taskTitle)
+        if (completed != null) {
+            feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
+            widgetUpdater.refreshAllWidgets()
+            postCompletionAlert(this, completed, taskTitle)
+        }
         stopForegroundAndSelf()
     }
 
-    private fun promoteToForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this,
-                ONGOING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(ONGOING_NOTIFICATION_ID, notification)
+    private fun promoteToForeground(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(
+                    this,
+                    ONGOING_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(ONGOING_NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: IllegalStateException) {
+            // Includes ForegroundServiceStartNotAllowedException on Android 12+.
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 
     private fun stopForegroundAndSelf() {
         completionJob?.cancel()
+        FocusTimerAlarmReceiver.cancelWakeup(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -183,7 +221,7 @@ class FocusTimerService : Service() {
             .setContentText("Session active")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(buildOpenAppIntent())
+            .setContentIntent(buildOpenAppIntent(this))
             .build()
     }
 
@@ -201,7 +239,7 @@ class FocusTimerService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setContentIntent(buildOpenAppIntent())
+            .setContentIntent(buildOpenAppIntent(this))
             .setUsesChronometer(true)
             .addAction(
                 0,
@@ -228,37 +266,6 @@ class FocusTimerService : Service() {
         return builder.build()
     }
 
-    private fun postCompletionAlert(session: TimeSession, taskTitle: String?) {
-        val phaseLabel = session.notificationPhaseLabel()
-        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("$phaseLabel complete")
-            .setContentText(taskTitle ?: "Great work! Your timer finished.")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setAutoCancel(true)
-            .setContentIntent(buildOpenAppIntent())
-            .build()
-
-        try {
-            NotificationManagerCompat.from(this).notify(COMPLETION_NOTIFICATION_ID, notification)
-        } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS permission not granted; ignore safely.
-        }
-    }
-
-    private fun buildOpenAppIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(
-            this,
-            REQUEST_OPEN_APP,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
     private fun buildServiceActionIntent(action: String, requestCode: Int): PendingIntent {
         val intent = Intent(this, FocusTimerService::class.java).apply {
             this.action = action
@@ -275,14 +282,6 @@ class FocusTimerService : Service() {
         completionJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
-    }
-
-    private fun TimeSession.notificationPhaseLabel(): String = when {
-        mode == TimeTrackingMode.STOPWATCH -> "Time Tracker"
-        phase == PomodoroPhase.FOCUS -> "Pomodoro Focus"
-        phase == PomodoroPhase.SHORT_BREAK -> "Short Break"
-        phase == PomodoroPhase.LONG_BREAK -> "Long Break"
-        else -> "Focus"
     }
 
     companion object {
@@ -306,6 +305,45 @@ class FocusTimerService : Service() {
                     putExtra(EXTRA_TASK_TITLE, taskTitle)
                 }
             }
+
+        private fun TimeSession.notificationPhaseLabel(): String = when {
+            mode == TimeTrackingMode.STOPWATCH -> "Time Tracker"
+            phase == PomodoroPhase.FOCUS -> "Pomodoro Focus"
+            phase == PomodoroPhase.SHORT_BREAK -> "Short Break"
+            phase == PomodoroPhase.LONG_BREAK -> "Long Break"
+            else -> "Focus"
+        }
+
+        private fun buildOpenAppIntent(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            return PendingIntent.getActivity(
+                context,
+                REQUEST_OPEN_APP,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        fun postCompletionAlert(context: Context, session: TimeSession, taskTitle: String?) {
+            val phaseLabel = session.notificationPhaseLabel()
+            val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("$phaseLabel complete")
+                .setContentText(taskTitle ?: "Great work! Your timer finished.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setContentIntent(buildOpenAppIntent(context))
+                .build()
+
+            try {
+                NotificationManagerCompat.from(context).notify(COMPLETION_NOTIFICATION_ID, notification)
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS permission not granted; ignore safely.
+            }
+        }
 
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

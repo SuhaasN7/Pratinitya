@@ -53,6 +53,7 @@ import com.suhaas.taskmaster.domain.model.FocusTimerStyle
 import com.suhaas.taskmaster.domain.model.PomodoroPhase
 import com.suhaas.taskmaster.domain.model.Project
 import com.suhaas.taskmaster.domain.model.Task
+import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.domain.model.TimeTrackingMode
 import com.suhaas.taskmaster.domain.model.TodayViewMode
 import com.suhaas.taskmaster.ui.components.AreaProjectEditorDialog
@@ -315,6 +316,28 @@ fun AppNavigation(
         scope.launch { drawerState.close() }
     }
 
+    val navigateToTopLevel: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.startDestinationId) {
+                inclusive = false
+            }
+            launchSingleTop = true
+        }
+        scope.launch { drawerState.close() }
+    }
+
+    val navigateAfterDelete: (String) -> Unit = { targetRoute ->
+        val currentDestId = navController.currentBackStackEntry?.destination?.id
+        val popped = navController.popBackStack()
+        navController.navigate(targetRoute) {
+            launchSingleTop = true
+            if (!popped && currentDestId != null) {
+                popUpTo(currentDestId) { inclusive = true }
+            }
+        }
+        scope.launch { drawerState.close() }
+    }
+
     LaunchedEffect(widgetLaunchRequest) {
         val req = widgetLaunchRequest ?: return@LaunchedEffect
         showTutorialOverlay = false
@@ -370,7 +393,7 @@ fun AppNavigation(
                         val selected = currentRoute == destination.route
                         val badgeCount = when (destination.route) {
                             Routes.INBOX -> inboxTasks.size
-                            Routes.TODAY -> todayTasks.count { !it.isCompleted } + eveningTasks.count { !it.isCompleted }
+                            Routes.TODAY -> todayTasks.count { it.status == TaskStatus.OPEN } + eveningTasks.count { it.status == TaskStatus.OPEN }
                             Routes.UPCOMING -> upcomingTasks.size
                             Routes.SOMEDAY -> somedayTasks.size
                             Routes.TRASH -> trashedTasks.size
@@ -384,7 +407,7 @@ fun AppNavigation(
                             badgeCount = badgeCount,
                             onClick = {
                                 if (currentRoute != destination.route) {
-                                    navigateToRoute(destination.route)
+                                    navigateToTopLevel(destination.route)
                                 } else {
                                     scope.launch { drawerState.close() }
                                 }
@@ -441,18 +464,28 @@ fun AppNavigation(
                     val projectBounds = remember { mutableStateMapOf<Long, Rect>() }
                     var standaloneDropBounds by remember { mutableStateOf<Rect?>(null) }
 
-                    val livePointerY = draggedStartCenterY + draggedProjectDeltaY
-                    val hoveredAreaId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, areaBounds.toMap(), projectBounds.toMap()) {
-                        val active = draggedDrawerProject ?: return@remember null
-                        areaBounds.entries.firstOrNull { (_, rect) -> livePointerY in rect.top..rect.bottom }?.key
-                            ?: projectBounds.entries.firstOrNull { (pid, rect) ->
-                                pid != active.id && livePointerY in rect.top..rect.bottom
-                            }?.let { (pid, _) -> projects.find { it.id == pid }?.areaId }
+                    val liveAreaIds = remember(areas) { areas.map { it.id }.toSet() }
+                    val liveProjectIds = remember(projects) { projects.map { it.id }.toSet() }
+
+                    LaunchedEffect(liveAreaIds) {
+                        areaBounds.keys.retainAll(liveAreaIds)
                     }
-                    val hoveredProjectId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, projectBounds.toMap()) {
+                    LaunchedEffect(liveProjectIds) {
+                        projectBounds.keys.retainAll(liveProjectIds)
+                    }
+
+                    val livePointerY = draggedStartCenterY + draggedProjectDeltaY
+                    val hoveredAreaId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, areaBounds.toMap(), projectBounds.toMap(), liveAreaIds, liveProjectIds) {
+                        val active = draggedDrawerProject ?: return@remember null
+                        areaBounds.entries.firstOrNull { (aid, rect) -> aid in liveAreaIds && livePointerY in rect.top..rect.bottom }?.key
+                            ?: projectBounds.entries.firstOrNull { (pid, rect) ->
+                                pid in liveProjectIds && pid != active.id && livePointerY in rect.top..rect.bottom
+                            }?.let { (pid, _) -> projects.find { it.id == pid }?.areaId?.takeIf { it in liveAreaIds } }
+                    }
+                    val hoveredProjectId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, projectBounds.toMap(), liveProjectIds) {
                         val active = draggedDrawerProject ?: return@remember null
                         projectBounds.entries.firstOrNull { (pid, rect) ->
-                            pid != active.id && livePointerY in rect.top..rect.bottom
+                            pid in liveProjectIds && pid != active.id && livePointerY in rect.top..rect.bottom
                         }?.key
                     }
                     val hoveringStandalone = remember(draggedDrawerProject, draggedProjectDeltaY, standaloneDropBounds) {
@@ -465,10 +498,10 @@ fun AppNavigation(
                         val active = draggedDrawerProject ?: return
                         val y = draggedStartCenterY + draggedProjectDeltaY
                         val hitProjectEntry = projectBounds.entries.firstOrNull { (pid, rect) ->
-                            pid != active.id && y in rect.top..rect.bottom
+                            pid in liveProjectIds && pid != active.id && y in rect.top..rect.bottom
                         }
-                        val hitAreaId = areaBounds.entries.firstOrNull { (_, rect) ->
-                            y in rect.top..rect.bottom
+                        val hitAreaId = areaBounds.entries.firstOrNull { (aid, rect) ->
+                            aid in liveAreaIds && y in rect.top..rect.bottom
                         }?.key
                         val hitStandalone = standaloneDropBounds?.let { y in it.top..it.bottom } == true
 
@@ -480,7 +513,10 @@ fun AppNavigation(
                                 val targetProj = projects.find { it.id == hitProjectEntry.key }
                                 if (targetProj != null) {
                                     if (targetProj.areaId != active.areaId) {
-                                        viewModel.moveProjectToArea(active, targetProj.areaId)
+                                        val safeAreaId = targetProj.areaId?.takeIf { it in liveAreaIds }
+                                        if (targetProj.areaId == null || safeAreaId != null) {
+                                            viewModel.moveProjectToArea(active, safeAreaId)
+                                        }
                                     } else {
                                         val siblings = projects.filter { it.areaId == active.areaId }.toMutableList()
                                         val fromIdx = siblings.indexOfFirst { it.id == active.id }
@@ -562,7 +598,7 @@ fun AppNavigation(
                                     emoji = area.iconName,
                                     iconTint = areaTint,
                                     selected = isAreaSelected,
-                                    badgeCount = allTasks.count { it.areaId == area.id && !it.isCompleted },
+                                    badgeCount = allTasks.count { it.areaId == area.id && it.status == TaskStatus.OPEN },
                                     trailingHint = if (isDropTarget) "Drop here" else null,
                                     onClick = { navigateToRoute(Routes.area(area.id)) }
                                 )
@@ -602,7 +638,7 @@ fun AppNavigation(
                                             emoji = project.iconName,
                                             iconTint = projTint,
                                             selected = isProjectSelected && !isDraggingThis,
-                                            badgeCount = allTasks.count { it.projectId == project.id && !it.isCompleted },
+                                            badgeCount = allTasks.count { it.projectId == project.id && it.status == TaskStatus.OPEN },
                                             showDragHandle = true,
                                             indent = true,
                                             onClick = { navigateToRoute(Routes.project(project.id)) }
@@ -668,7 +704,7 @@ fun AppNavigation(
                                         emoji = project.iconName,
                                         iconTint = projTint,
                                         selected = isProjectSelected && !isDraggingThis,
-                                        badgeCount = allTasks.count { it.projectId == project.id && !it.isCompleted },
+                                        badgeCount = allTasks.count { it.projectId == project.id && it.status == TaskStatus.OPEN },
                                         showDragHandle = true,
                                         onClick = { navigateToRoute(Routes.project(project.id)) }
                                     )
@@ -815,7 +851,7 @@ fun AppNavigation(
                             onOpenTask = openTask,
                             onStartTaskFocus = openTaskFocus,
                             onOpenFocusTimer = openTimer,
-                            onNavigateInbox = { navigateToRoute(Routes.INBOX) },
+                            onNavigateInbox = { navigateAfterDelete(Routes.INBOX) },
                             viewModel = viewModel
                         )
                     }
@@ -830,7 +866,7 @@ fun AppNavigation(
                             onOpenTask = openTask,
                             onStartTaskFocus = openTaskFocus,
                             onOpenFocusTimer = openTimer,
-                            onNavigateInbox = { navigateToRoute(Routes.INBOX) },
+                            onNavigateInbox = { navigateAfterDelete(Routes.INBOX) },
                             viewModel = viewModel
                         )
                     }
@@ -852,7 +888,7 @@ fun AppNavigation(
                             onOpenTask = openTask,
                             onStartTaskFocus = openTaskFocus,
                             onOpenFocusTimer = openTimer,
-                            onNavigateInbox = { navigateToRoute(Routes.MANAGE_TAGS) },
+                            onNavigateInbox = { navigateAfterDelete(Routes.MANAGE_TAGS) },
                             viewModel = viewModel
                         )
                     }
@@ -908,6 +944,7 @@ fun AppNavigation(
         ) {
             val taskToShow = selectedTask ?: lastVisibleTask
             if (taskToShow != null) {
+                androidx.compose.runtime.key(taskToShow.id) {
                 TaskDetailSheet(
                     task = taskToShow,
                     areas = areas,
@@ -940,6 +977,7 @@ fun AppNavigation(
                         showTimerSheet = true
                     }
                 )
+                }
             }
         }
 

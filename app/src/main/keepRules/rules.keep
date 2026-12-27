@@ -1,7 +1,20 @@
 # TaskMaster R8 / ProGuard keep rules
 
-# Keep domain enum names intact since Room TypeConverters persist enum.name strings.
+# Keep domain enum names intact since Room TypeConverters and backup JSON persist enum.name strings.
 -keep enum com.suhaas.taskmaster.domain.model.** {
     **[] $VALUES;
     public *;
+}
+
+# Keep Glance ActionCallback implementations instantiated via reflection by Glance.
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+
+# Keep Glance widgets and receivers intact for AppWidgetManager & Glance reflection.
+-keep class com.suhaas.taskmaster.widget.** extends androidx.glance.appwidget.GlanceAppWidget {
+    public <init>();
+}
+-keep class com.suhaas.taskmaster.widget.** extends androidx.glance.appwidget.GlanceAppWidgetReceiver {
+    public <init>();
 }

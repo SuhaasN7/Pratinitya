@@ -1,5 +1,8 @@
 package com.suhaas.taskmaster.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -12,8 +15,7 @@ private val weekdayDateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Loc
 private val time12hFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 private val time24hFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
-@Volatile
-var use24HourClockGlobal: Boolean = false
+var use24HourClockGlobal: Boolean by mutableStateOf(false)
 
 private fun activeTimeFormatter(use24Hour: Boolean = use24HourClockGlobal): DateTimeFormatter =
     if (use24Hour) time24hFormatter else time12hFormatter

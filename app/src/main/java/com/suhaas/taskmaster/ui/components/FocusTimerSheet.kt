@@ -19,9 +19,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import com.suhaas.taskmaster.ui.icons.TaskMasterIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -182,8 +184,6 @@ fun FocusTimerSheet(
     var selectedPhase by remember(activeSession?.phase, clampedSuggested) {
         val initialPhase = when {
             activeSession != null -> activeSession.phase
-            clampedSuggested == 5 -> PomodoroPhase.SHORT_BREAK
-            clampedSuggested == 15 && appPrefs.defaultPomodoroMinutes != 15 -> PomodoroPhase.LONG_BREAK
             else -> PomodoroPhase.FOCUS
         }
         mutableStateOf(initialPhase)
@@ -209,9 +209,7 @@ fun FocusTimerSheet(
             activeSession.targetDurationSeconds != defaultFocusSeconds
         val suggestedNeedsCustom = activeSession == null &&
             clampedSuggested != null &&
-            clampedSuggested != appPrefs.defaultPomodoroMinutes &&
-            clampedSuggested != 5 &&
-            clampedSuggested != 15
+            clampedSuggested != appPrefs.defaultPomodoroMinutes
         mutableStateOf(activeCustom || suggestedNeedsCustom)
     }
     var showCustomInputDialog by remember { mutableStateOf(false) }
@@ -272,6 +270,7 @@ fun FocusTimerSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -821,10 +820,13 @@ internal data class PomodoroPresetOption(
 
 internal fun orderedPomodoroPresets(defaultFocusMinutes: Int): List<PomodoroPresetOption> {
     val focusMinutes = defaultFocusMinutes.coerceIn(5, 120)
+    val shortBreakLabel = if (focusMinutes == 5) "5m Break" else "5m"
+    val longBreakLabel = if (focusMinutes == 15) "15m Break" else "15m"
+    val focusLabel = if (focusMinutes == 5 || focusMinutes == 15) "${focusMinutes}m Focus" else "${focusMinutes}m"
     return listOf(
-        PomodoroPresetOption(PomodoroPhase.SHORT_BREAK, 5, "5m"),
-        PomodoroPresetOption(PomodoroPhase.LONG_BREAK, 15, "15m"),
-        PomodoroPresetOption(PomodoroPhase.FOCUS, focusMinutes, "${focusMinutes}m")
+        PomodoroPresetOption(PomodoroPhase.SHORT_BREAK, 5, shortBreakLabel),
+        PomodoroPresetOption(PomodoroPhase.LONG_BREAK, 15, longBreakLabel),
+        PomodoroPresetOption(PomodoroPhase.FOCUS, focusMinutes, focusLabel)
     ).sortedWith(
         compareBy<PomodoroPresetOption> { it.durationMinutes }
             .thenBy {

@@ -75,18 +75,28 @@ object ComposerTokenAutocomplete {
                 if (query.contains('#') || query.contains('@') || query.contains('\n')) {
                     return null
                 }
+                // Bare "@ " (space right after '@', e.g. "Meet @ coffee") is not a destination mention.
+                if (query.isNotEmpty() && query.first().isWhitespace()) {
+                    return null
+                }
                 // If the user already typed a space after an exact known Area/Project name,
-                // dismiss the popup so they can keep typing the rest of the task smoothly.
+                // dismiss the popup unless a longer multi-word Area/Project shares that prefix
+                // (e.g. "@Work " when both "Work" and "Work Admin" exist).
                 if (query.contains(' ')) {
                     val beforeTrailingSpace = query.trimEnd()
                     val knownNames = (projects.map { it.title } + areas.map { it.title })
+                    val queryLower = query.lowercase()
+                    val hasLongerPrefixCandidate = knownNames.any {
+                        it.length > beforeTrailingSpace.length && it.lowercase().startsWith(queryLower)
+                    }
                     val exactAlreadyCompleted = query.endsWith(' ') &&
+                        !hasLongerPrefixCandidate &&
                         knownNames.any { it.equals(beforeTrailingSpace, ignoreCase = true) }
                     if (exactAlreadyCompleted) return null
 
                     // Allow multi-word matching only while at least one project/area still matches
                     val trimmed = query.trim().lowercase()
-                    val hasMultiWordCandidate = knownNames.any {
+                    val hasMultiWordCandidate = trimmed.isNotEmpty() && knownNames.any {
                         it.lowercase().startsWith(trimmed) || it.lowercase().contains(trimmed)
                     }
                     if (!hasMultiWordCandidate) return null

@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -92,19 +93,24 @@ import java.util.Locale
 
 private val timelineDateHeaderFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
-private val TIMELINE_TIME_GUTTER_WIDTH = 48.dp
+private val TIMELINE_TIME_GUTTER_WIDTH = 54.dp
 private val TIMELINE_CONNECTOR_WIDTH = 34.dp
 private val TIMELINE_RAIL_X = 9.dp
 private val TIMELINE_FORK_X = 20.dp
 private val TIMELINE_STAGGER_INDENT = 14.dp
 private val TIMELINE_ANCHOR_Y_OFFSET = 22.dp
 
-private sealed interface TimelineRenderItem {
+internal sealed interface TimelineRenderItem {
     data class SlotGroup(val startMinutes: Int, val blocks: List<TimelineBlock>) : TimelineRenderItem
     data class Gap(val gap: TimelineGap) : TimelineRenderItem
+    data class NowMarker(val minuteOfDay: Int) : TimelineRenderItem
 }
 
-private fun groupTimelineEntriesForSpine(entries: List<TimelineEntry>): List<TimelineRenderItem> {
+internal fun groupTimelineEntriesForSpine(
+    entries: List<TimelineEntry>,
+    isToday: Boolean = false,
+    currentMinuteOfDay: Int = 0
+): List<TimelineRenderItem> {
     val result = mutableListOf<TimelineRenderItem>()
     var idx = 0
     while (idx < entries.size) {
@@ -130,6 +136,25 @@ private fun groupTimelineEntriesForSpine(entries: List<TimelineEntry>): List<Tim
             }
         }
     }
+
+    // Insert the horizontal "Now" marker on Today when there are timed tasks and no active Up Now card
+    val hasActiveUpNow = entries.any { it is TimelineEntry.Block && it.block.isNow && !it.block.task.isCompleted }
+    if (isToday && result.isNotEmpty() && !hasActiveUpNow) {
+        val insertIdx = result.indexOfFirst { item ->
+            when (item) {
+                is TimelineRenderItem.SlotGroup -> item.startMinutes >= currentMinuteOfDay
+                is TimelineRenderItem.Gap -> item.gap.endMinutes > currentMinuteOfDay
+                is TimelineRenderItem.NowMarker -> false
+            }
+        }
+        val marker = TimelineRenderItem.NowMarker(currentMinuteOfDay)
+        if (insertIdx < 0) {
+            result.add(marker)
+        } else {
+            result.add(insertIdx, marker)
+        }
+    }
+
     return result
 }
 
@@ -181,7 +206,13 @@ fun TodayTimelineContent(
         }.joinToString(" · ")
     }
 
-    val renderItems = remember(snapshot.entries) { groupTimelineEntriesForSpine(snapshot.entries) }
+    val renderItems = remember(snapshot.entries, isToday, snapshot.currentMinuteOfDay) {
+        groupTimelineEntriesForSpine(
+            entries = snapshot.entries,
+            isToday = isToday,
+            currentMinuteOfDay = snapshot.currentMinuteOfDay
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
@@ -313,7 +344,7 @@ fun TodayTimelineContent(
             }
         }
 
-        // 4. Minimal Pulse Spine entries (Grouped Time Slots + Free-Time Gap Pills)
+        // 4. Minimal Pulse Spine entries (Grouped Time Slots + Free-Time Gap Pills + Live Now Line)
         if (renderItems.isNotEmpty()) {
             itemsIndexed(
                 items = renderItems,
@@ -323,12 +354,22 @@ fun TodayTimelineContent(
                             "slot_${item.startMinutes}_${item.blocks.first().task.id}"
                         is TimelineRenderItem.Gap ->
                             "gap_${item.gap.startMinutes}_${item.gap.endMinutes}_$idx"
+                        is TimelineRenderItem.NowMarker ->
+                            "now_marker"
                     }
                 }
             ) { index, item ->
                 val isFirst = index == 0
                 val isLast = index == renderItems.lastIndex
                 when (item) {
+                    is TimelineRenderItem.NowMarker -> {
+                        TimelineNowRow(
+                            minuteOfDay = item.minuteOfDay,
+                            isFirst = isFirst,
+                            isLast = isLast
+                        )
+                    }
+
                     is TimelineRenderItem.Gap -> {
                         TimelineGapRow(
                             gap = item.gap,
@@ -658,6 +699,91 @@ private fun resolveMainSpineBlue(): Color {
     if (LocalIsEInkTheme.current) return MaterialTheme.colorScheme.outline
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return if (isDark) Things3DarkBlue else Things3Blue
+}
+
+@Composable
+private fun TimelineNowRow(
+    minuteOfDay: Int,
+    isFirst: Boolean,
+    isLast: Boolean
+) {
+    val isEInk = LocalIsEInkTheme.current
+    val spineBlue = resolveMainSpineBlue()
+
+    val topPad = if (isFirst) 0.dp else 2.dp
+    val bottomPad = if (isLast) 0.dp else 10.dp
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val railX = (TIMELINE_TIME_GUTTER_WIDTH + TIMELINE_RAIL_X).toPx()
+                val topPadPx = topPad.toPx()
+                val bottomPadPx = bottomPad.toPx()
+                val centerY = topPadPx + ((size.height - topPadPx - bottomPadPx) / 2f)
+                val railTopY = if (isFirst) centerY else 0f
+                val railBottomY = if (isLast) centerY else size.height
+                if (railBottomY > railTopY) {
+                    drawLine(
+                        color = spineBlue.copy(alpha = 0.44f),
+                        start = Offset(railX, railTopY),
+                        end = Offset(railX, railBottomY),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
+                // Crisp horizontal "Now" hairline from spine dot across the card column
+                drawLine(
+                    color = spineBlue.copy(alpha = if (isEInk) 0.9f else 0.72f),
+                    start = Offset(railX, centerY),
+                    end = Offset(size.width, centerY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                // Soft halo + dead-centered blue needle dot
+                if (!isEInk) {
+                    drawCircle(
+                        color = spineBlue.copy(alpha = 0.20f),
+                        radius = 7.dp.toPx(),
+                        center = Offset(railX, centerY)
+                    )
+                }
+                drawCircle(
+                    color = spineBlue,
+                    radius = 3.75.dp.toPx(),
+                    center = Offset(railX, centerY)
+                )
+            }
+            .padding(top = topPad, bottom = bottomPad)
+    ) {
+        Box(
+            contentAlignment = Alignment.CenterEnd,
+            modifier = Modifier
+                .width(TIMELINE_TIME_GUTTER_WIDTH)
+                .padding(end = 4.dp)
+        ) {
+            Surface(
+                color = if (isEInk) MaterialTheme.colorScheme.surface else spineBlue.copy(alpha = 0.14f),
+                shape = CircleShape,
+                border = if (isEInk) BorderStroke(1.dp, spineBlue) else null
+            ) {
+                Text(
+                    text = formatTimeMinutes(minuteOfDay),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GoogleSansFontFamily,
+                        fontFeatureSettings = "tnum",
+                        fontSize = 10.sp
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = spineBlue,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(Modifier.weight(1f))
+    }
 }
 
 @Composable
@@ -1097,6 +1223,7 @@ private fun TimelineTaskCard(
                             color = taskAccent,
                             modifier = Modifier.weight(1f)
                         )
+                        val pillTextColor = if (taskAccent.luminance() > 0.55f) Color(0xFF1A1A1A) else Color.White
                         Surface(
                             color = taskAccent,
                             shape = CircleShape,
@@ -1108,7 +1235,7 @@ private fun TimelineTaskCard(
                                 text = "Focus ${TodayTimelineEngine.formatDurationShort(safeRemaining)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
+                                color = pillTextColor,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
                         }

@@ -13,6 +13,7 @@ import com.suhaas.taskmaster.domain.model.DefaultStartScreen
 import com.suhaas.taskmaster.domain.model.FocusTimerStyle
 import com.suhaas.taskmaster.domain.model.StartOfWeekPreference
 import com.suhaas.taskmaster.domain.model.TimeFormatPreference
+import com.suhaas.taskmaster.widget.WidgetUpdater
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +32,8 @@ sealed interface BackupUiState {
 class SettingsViewModel @Inject constructor(
     private val preferencesRepository: AppPreferencesRepository,
     private val backupManager: TaskMasterBackupManager,
-    private val feedbackManager: FeedbackManager
+    private val feedbackManager: FeedbackManager,
+    private val widgetUpdater: WidgetUpdater
 ) : ViewModel() {
 
     val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
@@ -45,6 +47,9 @@ class SettingsViewModel @Inject constructor(
 
     fun setTimeFormat(format: TimeFormatPreference) {
         preferencesRepository.update { it.copy(timeFormat = format) }
+        viewModelScope.launch {
+            widgetUpdater.refreshAllWidgets()
+        }
     }
 
     fun setStartOfWeek(start: StartOfWeekPreference) {

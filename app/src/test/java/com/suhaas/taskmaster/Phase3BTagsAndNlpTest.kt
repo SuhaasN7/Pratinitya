@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.LocalDate
@@ -266,6 +267,32 @@ class Phase3BTagsAndNlpTest {
         assertEquals("Buy milk #errands #calls ", appliedText)
         assertEquals(appliedText.length, appliedCursor)
     }
+
+    @Test
+    fun autocompleteIgnoresBareAtSpaceAndAllowsPrefixCollisionMultiWord() {
+        val areasWithPrefix = listOf(Area(id = 1L, title = "Work"))
+        val projectsWithPrefix = listOf(Project(id = 10L, title = "Work Admin", areaId = 1L))
+
+        // Bare "@ " (space immediately after @) must NOT open destination popup
+        val bareSpace = ComposerTokenAutocomplete.detectActiveTrigger(
+            text = "Meet @ coffee shop",
+            cursorIndex = "Meet @ coffee shop".length,
+            areas = areasWithPrefix,
+            projects = projectsWithPrefix
+        )
+        assertNull(bareSpace)
+
+        // "@Work " stays active when a longer project "Work Admin" shares the prefix
+        val prefixInput = "Draft @Work "
+        val prefixTrigger = ComposerTokenAutocomplete.detectActiveTrigger(
+            text = prefixInput,
+            cursorIndex = prefixInput.length,
+            areas = areasWithPrefix,
+            projects = projectsWithPrefix
+        )
+        assertNotNull(prefixTrigger)
+        assertEquals(AutocompleteTriggerKind.BELONGS_TO, prefixTrigger?.kind)
+    }
 }
 
 private class InMemoryTagDao : TagDao {
@@ -289,6 +316,9 @@ private class InMemoryTagDao : TagDao {
         tagsFlow.value = tagsFlow.value.filterNot { it.id == tag.id }
         crossRefs.removeAll { it.tagId == tag.id }
     }
+
+    override suspend fun getTagIdsForTask(taskId: Long): List<Long> =
+        crossRefs.filter { it.taskId == taskId }.map { it.tagId }
 
     override suspend fun insertTaskTagCrossRef(crossRef: TaskTagCrossRef) {
         crossRefs.add(crossRef)

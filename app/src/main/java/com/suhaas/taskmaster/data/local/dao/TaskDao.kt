@@ -92,7 +92,7 @@ interface TaskDao {
               AND deletedAt IS NULL
               AND id != :excludeTaskId
               AND (parentTemplateId = :templateId OR id = :templateId)
-              AND (status = 'OPEN' OR scheduledDateEpochDay = :nextEpochDay)
+              AND (scheduledDateEpochDay = :nextEpochDay OR (status = 'OPEN' AND scheduledDateEpochDay > :nextEpochDay))
         )
         """
     )
@@ -122,6 +122,15 @@ interface TaskDao {
 
     @Query("UPDATE tasks SET deletedAt = NULL, updatedAt = :updatedAt WHERE id IN (:taskIds)")
     suspend fun restoreSoftDeletedTasks(taskIds: List<Long>, updatedAt: Long)
+
+    @Query("UPDATE tasks SET areaId = :newAreaId, updatedAt = :updatedAt WHERE projectId = :projectId")
+    suspend fun updateAreaForProjectTasks(projectId: Long, newAreaId: Long?, updatedAt: Long)
+
+    @Query("UPDATE tasks SET scheduleBucket = 'INBOX', updatedAt = :updatedAt WHERE areaId = :areaId AND projectId IS NULL AND scheduleBucket = 'ANYTIME'")
+    suspend fun moveDirectAreaAnytimeTasksToInbox(areaId: Long, updatedAt: Long)
+
+    @Query("UPDATE tasks SET scheduleBucket = 'INBOX', updatedAt = :updatedAt WHERE projectId = :projectId AND areaId IS NULL AND scheduleBucket = 'ANYTIME'")
+    suspend fun moveProjectAnytimeTasksToInbox(projectId: Long, updatedAt: Long)
 
     @Query("DELETE FROM tasks WHERE id = :taskId")
     suspend fun permanentlyDeleteTaskById(taskId: Long)

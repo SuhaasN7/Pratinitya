@@ -115,6 +115,10 @@ class AppPreferencesRepository @Inject constructor(
             TimeFormatPreference.TWENTY_FOUR_HOUR -> true
         }
 
+    fun refreshSystemTimeFormat() {
+        syncGlobalTimeFormat(_preferences.value.timeFormat)
+    }
+
     private fun syncGlobalTimeFormat(format: TimeFormatPreference) {
         use24HourClockGlobal = resolveUse24Hour(format)
     }

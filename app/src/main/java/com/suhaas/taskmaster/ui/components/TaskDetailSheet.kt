@@ -181,54 +181,106 @@ fun TaskDetailSheet(
     var titleText by remember(task.id) { mutableStateOf(task.title) }
     var notesText by remember(task.id) { mutableStateOf(task.notes) }
     var newSubtaskTitle by remember(task.id) { mutableStateOf("") }
+    var newTagInput by remember(task.id) { mutableStateOf("") }
 
-    val latestTask by rememberUpdatedState(task)
-    val latestTitle by rememberUpdatedState(titleText)
-    val latestNotes by rememberUpdatedState(notesText)
+    val draftHolder = remember(task.id) {
+        TaskDetailDraftHolder(
+            task = task,
+            title = task.title,
+            notes = task.notes,
+            lastFlushedTitle = task.title,
+            lastFlushedNotes = task.notes
+        )
+    }
+    draftHolder.task = task
+    draftHolder.title = titleText
+    draftHolder.notes = notesText
+    draftHolder.pendingSubtask = newSubtaskTitle
+    draftHolder.pendingTag = newTagInput
+
     val latestOnUpdateTask by rememberUpdatedState(onUpdateTask)
-    var lastFlushedTitle by remember(task.id) { mutableStateOf(task.title) }
-    var lastFlushedNotes by remember(task.id) { mutableStateOf(task.notes) }
+    val latestOnAddSubtask by rememberUpdatedState(onAddSubtask)
+    val latestOnAddTag by rememberUpdatedState(onAddTag)
     var isDeleted by remember(task.id) { mutableStateOf(false) }
+    draftHolder.isDeleted = isDeleted
 
-    fun withDraftText(base: Task = latestTask): Task {
-        val resolvedTitle = latestTitle.trim().ifBlank { base.title }
-        return base.copy(title = resolvedTitle, notes = latestNotes)
+    fun withDraftText(base: Task = draftHolder.task): Task {
+        val resolvedTitle = draftHolder.title.trim().ifBlank { base.title }
+        return base.copy(title = resolvedTitle, notes = draftHolder.notes)
     }
 
-    fun flushDraftIfNeeded() {
-        if (isDeleted) return
-        val next = withDraftText(latestTask)
-        if (next.title != lastFlushedTitle || next.notes != lastFlushedNotes) {
-            lastFlushedTitle = next.title
-            lastFlushedNotes = next.notes
-            latestOnUpdateTask(next)
+    fun flushHolder(
+        holder: TaskDetailDraftHolder,
+        includePendingExtras: Boolean,
+        updateTaskFn: (Task) -> Unit = latestOnUpdateTask,
+        addSubtaskFn: (String) -> Unit = latestOnAddSubtask,
+        addTagFn: (String) -> Unit = latestOnAddTag
+    ) {
+        if (holder.isDeleted) return
+        val resolvedTitle = holder.title.trim().ifBlank { holder.task.title }
+        if (resolvedTitle != holder.lastFlushedTitle || holder.notes != holder.lastFlushedNotes) {
+            holder.lastFlushedTitle = resolvedTitle
+            holder.lastFlushedNotes = holder.notes
+            updateTaskFn(holder.task.copy(title = resolvedTitle, notes = holder.notes))
         }
+        if (includePendingExtras) {
+            val pendingSub = holder.pendingSubtask.trim()
+            if (pendingSub.isNotEmpty()) {
+                holder.pendingSubtask = ""
+                if (holder === draftHolder) newSubtaskTitle = ""
+                addSubtaskFn(pendingSub)
+            }
+            val pendingTagName = Tag.normalizeName(holder.pendingTag)
+            if (pendingTagName.isNotEmpty()) {
+                holder.pendingTag = ""
+                if (holder === draftHolder) newTagInput = ""
+                if (holder.task.tags.none { it.name.equals(pendingTagName, ignoreCase = true) }) {
+                    addTagFn(pendingTagName)
+                }
+            }
+        }
+    }
+
+    fun flushDraftIfNeeded(includePendingExtras: Boolean = false) {
+        flushHolder(draftHolder, includePendingExtras = includePendingExtras)
     }
 
     val commitTaskUpdate: (Task) -> Unit = { updated ->
         val merged = withDraftText(updated)
-        lastFlushedTitle = merged.title
-        lastFlushedNotes = merged.notes
+        draftHolder.lastFlushedTitle = merged.title
+        draftHolder.lastFlushedNotes = merged.notes
         latestOnUpdateTask(merged)
     }
 
     fun closePage() {
         focusManager.clearFocus()
         keyboardController?.hide()
-        flushDraftIfNeeded()
+        flushDraftIfNeeded(includePendingExtras = true)
         onDismiss()
     }
 
     LaunchedEffect(task.id, titleText, notesText) {
-        val resolvedTitle = titleText.trim().ifBlank { latestTask.title }
-        if (resolvedTitle == lastFlushedTitle && notesText == lastFlushedNotes) return@LaunchedEffect
+        val resolvedTitle = titleText.trim().ifBlank { draftHolder.task.title }
+        if (resolvedTitle == draftHolder.lastFlushedTitle && notesText == draftHolder.lastFlushedNotes) {
+            return@LaunchedEffect
+        }
         delay(400L)
-        flushDraftIfNeeded()
+        flushDraftIfNeeded(includePendingExtras = false)
     }
 
     DisposableEffect(task.id) {
+        val holderForThisTask = draftHolder
+        val updateForThisTask = onUpdateTask
+        val addSubtaskForThisTask = onAddSubtask
+        val addTagForThisTask = onAddTag
         onDispose {
-            flushDraftIfNeeded()
+            flushHolder(
+                holder = holderForThisTask,
+                includePendingExtras = true,
+                updateTaskFn = updateForThisTask,
+                addSubtaskFn = addSubtaskForThisTask,
+                addTagFn = addTagForThisTask
+            )
         }
     }
 
@@ -237,17 +289,17 @@ fun TaskDetailSheet(
     }
 
     var expandedRow by remember(task.id) { mutableStateOf<EditDetailRow?>(null) }
-    var showScheduleDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
-    var showEndDatePicker by remember { mutableStateOf(false) }
-    var showEndTimePicker by remember { mutableStateOf(false) }
-    var showDeadlinePicker by remember { mutableStateOf(false) }
-    var showDeadlineTimePicker by remember { mutableStateOf(false) }
-    var showRecurrenceEndPicker by remember { mutableStateOf(false) }
-    var showLinkDialog by remember { mutableStateOf(false) }
-    var showCustomReminderTimePicker by remember { mutableStateOf(false) }
-    var showAreaProjectPicker by remember { mutableStateOf(false) }
-    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showScheduleDatePicker by remember(task.id) { mutableStateOf(false) }
+    var showTimePicker by remember(task.id) { mutableStateOf(false) }
+    var showEndDatePicker by remember(task.id) { mutableStateOf(false) }
+    var showEndTimePicker by remember(task.id) { mutableStateOf(false) }
+    var showDeadlinePicker by remember(task.id) { mutableStateOf(false) }
+    var showDeadlineTimePicker by remember(task.id) { mutableStateOf(false) }
+    var showRecurrenceEndPicker by remember(task.id) { mutableStateOf(false) }
+    var showLinkDialog by remember(task.id) { mutableStateOf(false) }
+    var showCustomReminderTimePicker by remember(task.id) { mutableStateOf(false) }
+    var showAreaProjectPicker by remember(task.id) { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember(task.id) { mutableStateOf(false) }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -346,8 +398,8 @@ fun TaskDetailSheet(
                                 checked = task.isCompleted,
                                 onCheckedChange = {
                                     val merged = withDraftText()
-                                    lastFlushedTitle = merged.title
-                                    lastFlushedNotes = merged.notes
+                                    draftHolder.lastFlushedTitle = merged.title
+                                    draftHolder.lastFlushedNotes = merged.notes
                                     onToggleComplete(merged)
                                 },
                                 uncheckedBorderColor = if (task.priority == Priority.NONE) {
@@ -895,7 +947,9 @@ fun TaskDetailSheet(
                                 if (task.tags.none { it.name.equals(tagName, ignoreCase = true) }) {
                                     onAddTag(tagName)
                                 }
-                            }
+                            },
+                            inputText = newTagInput,
+                            onInputTextChange = { newTagInput = it }
                         )
                     }
                 }
@@ -1451,8 +1505,8 @@ fun TaskDetailSheet(
                             .fillMaxWidth()
                             .clickable {
                                 val merged = withDraftText()
-                                lastFlushedTitle = merged.title
-                                lastFlushedNotes = merged.notes
+                                draftHolder.lastFlushedTitle = merged.title
+                                draftHolder.lastFlushedNotes = merged.notes
                                 onCancelTask(merged)
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -1545,12 +1599,23 @@ fun TaskDetailSheet(
                     task.endDateEpochDay != null && task.endDateEpochDay < pickedEpochDay -> pickedEpochDay
                     else -> task.endDateEpochDay
                 }
+                val nextRecurrenceRule = if (
+                    pickedEpochDay != null &&
+                    task.recurrenceRule.dayOfMonth != null &&
+                    (task.recurrenceRule.frequency == RecurrenceFrequency.MONTHLY ||
+                        task.recurrenceRule.frequency == RecurrenceFrequency.YEARLY)
+                ) {
+                    task.recurrenceRule.copy(dayOfMonth = LocalDate.ofEpochDay(pickedEpochDay).dayOfMonth)
+                } else {
+                    task.recurrenceRule
+                }
                 commitTaskUpdate(
                     task.copy(
                         scheduledDateEpochDay = pickedEpochDay,
                         scheduledTimeMinutes = if (pickedEpochDay == null) null else task.scheduledTimeMinutes,
                         endDateEpochDay = nextEndDay,
                         endTimeMinutes = if (pickedEpochDay == null) null else task.endTimeMinutes,
+                        recurrenceRule = nextRecurrenceRule,
                         scheduleBucket = nextBucket
                     )
                 )
@@ -1852,9 +1917,12 @@ internal fun SimpleTimePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int, Int) -> Unit
 ) {
+    val safeTotalMinutes = (initialHour * 60 + initialMinute).let { total ->
+        if (total == 24 * 60) 0 else total.coerceIn(0, 23 * 60 + 59)
+    }
     val state = rememberTimePickerState(
-        initialHour = initialHour,
-        initialMinute = initialMinute,
+        initialHour = safeTotalMinutes / 60,
+        initialMinute = safeTotalMinutes % 60,
         is24Hour = use24HourClockGlobal
     )
     AlertDialog(
@@ -1891,16 +1959,40 @@ internal data class AttachmentMetadata(
     val sizeBytes: Long?
 )
 
+private class TaskDetailDraftHolder(
+    var task: Task,
+    var title: String,
+    var notes: String,
+    var lastFlushedTitle: String,
+    var lastFlushedNotes: String,
+    var pendingSubtask: String = "",
+    var pendingTag: String = "",
+    var isDeleted: Boolean = false
+)
+
 internal fun queryAttachmentMetadata(context: Context, uri: Uri): AttachmentMetadata {
-    val mimeType = context.contentResolver.getType(uri)
-    var name = uri.lastPathSegment ?: "Attachment"
+    val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    var name = uri.lastPathSegment
+        ?.substringAfterLast('/')
+        ?.takeIf { it.isNotBlank() }
+        ?: "Attachment"
     var size: Long? = null
-    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-        if (cursor.moveToFirst()) {
-            if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+    runCatching {
+        val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (cursor.moveToFirst()) {
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    runCatching { cursor.getString(nameIdx) }.getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { name = it }
+                }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    size = runCatching { cursor.getLong(sizeIdx) }.getOrNull()
+                        ?: runCatching { cursor.getString(sizeIdx)?.toLongOrNull() }.getOrNull()
+                }
+            }
         }
     }
     val type = when {

@@ -38,6 +38,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".notification.FocusTimerAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".notification.BootReceiver"
             android:exported="false">
             <intent-filter>

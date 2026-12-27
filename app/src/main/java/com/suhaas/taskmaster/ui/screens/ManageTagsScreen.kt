@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suhaas.taskmaster.domain.model.Tag
+import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.ui.components.AnimatedIconButton
 import com.suhaas.taskmaster.ui.icons.TaskMasterIcons
 import com.suhaas.taskmaster.ui.theme.LocalIsEInkTheme
@@ -76,8 +78,15 @@ fun ManageTagsScreen(
         }
     }
 
+    val snackbarHostState = LocalSnackbarHostState.current
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            if (snackbarHostState != null) {
+                SnackbarHost(hostState = snackbarHostState)
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -237,7 +246,7 @@ fun ManageTagsScreen(
             } else {
                 items(tags, key = { it.id }) { tag ->
                     val openCount = remember(allTasks, tag.id) {
-                        allTasks.count { t -> !t.isCompleted && t.tags.any { it.id == tag.id } }
+                        allTasks.count { t -> t.status == TaskStatus.OPEN && t.tags.any { it.id == tag.id } }
                     }
                     Surface(
                         color = MaterialTheme.colorScheme.surface,

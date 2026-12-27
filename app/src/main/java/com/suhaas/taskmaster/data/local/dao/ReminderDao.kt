@@ -15,8 +15,14 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders WHERE taskId = :taskId ORDER BY triggerAtMillis ASC")
     fun getRemindersForTask(taskId: Long): Flow<List<ReminderEntity>>
 
+    @Query("SELECT * FROM reminders WHERE taskId = :taskId ORDER BY triggerAtMillis ASC")
+    suspend fun getRemindersForTaskOnce(taskId: Long): List<ReminderEntity>
+
     @Query("SELECT * FROM reminders WHERE id = :reminderId")
     suspend fun getReminderById(reminderId: Long): ReminderEntity?
+
+    @Query("SELECT * FROM reminders WHERE isEnabled = 1 ORDER BY triggerAtMillis ASC")
+    suspend fun getAllEnabledReminders(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders WHERE isEnabled = 1 AND isTriggered = 0 AND triggerAtMillis > :nowMillis ORDER BY triggerAtMillis ASC")
     suspend fun getActiveFutureReminders(nowMillis: Long): List<ReminderEntity>

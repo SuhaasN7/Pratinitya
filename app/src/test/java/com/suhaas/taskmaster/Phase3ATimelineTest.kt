@@ -8,6 +8,8 @@ import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.domain.model.TodayViewMode
 import com.suhaas.taskmaster.domain.timeline.TimelineEntry
 import com.suhaas.taskmaster.domain.timeline.TodayTimelineEngine
+import com.suhaas.taskmaster.ui.components.TimelineRenderItem
+import com.suhaas.taskmaster.ui.components.groupTimelineEntriesForSpine
 import com.suhaas.taskmaster.ui.screens.formatTimeMinutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -290,5 +292,41 @@ class Phase3ATimelineTest {
         assertEquals("1h", TodayTimelineEngine.formatDurationShort(60))
         assertEquals("1h 30m", TodayTimelineEngine.formatDurationShort(90))
         assertEquals(TodayViewMode.LIST, AppPreferences().todayViewMode)
+    }
+
+    @Test
+    fun nowLinePlacement_positionsBetweenTasksAndAutoHidesDuringUpNowOrOtherDays() {
+        val list = listOf(
+            task(1, "Morning walk", startMins = 8 * 60),
+            task(2, "Deep work", startMins = 14 * 60, endMins = 16 * 60),
+            task(3, "Grocery run", startMins = 20 * 60, endMins = 21 * 60)
+        )
+
+        // 07:15 (before first) -> NowMarker at index 0
+        val earlySnap = TodayTimelineEngine.buildForDay(list, today, today, currentMinuteOfDay = 7 * 60 + 15, zoneId = zone)
+        val earlyItems = groupTimelineEntriesForSpine(earlySnap.entries, isToday = true, currentMinuteOfDay = earlySnap.currentMinuteOfDay)
+        assertTrue(earlyItems.first() is TimelineRenderItem.NowMarker)
+        assertEquals(7 * 60 + 15, (earlyItems.first() as TimelineRenderItem.NowMarker).minuteOfDay)
+
+        // 08:52 (between 08:00 and 14:00 gap) -> right after Morning walk, before gap
+        val midSnap = TodayTimelineEngine.buildForDay(list, today, today, currentMinuteOfDay = 8 * 60 + 52, zoneId = zone)
+        val midItems = groupTimelineEntriesForSpine(midSnap.entries, isToday = true, currentMinuteOfDay = midSnap.currentMinuteOfDay)
+        assertTrue(midItems[0] is TimelineRenderItem.SlotGroup)
+        assertTrue(midItems[1] is TimelineRenderItem.NowMarker)
+        assertTrue(midItems[2] is TimelineRenderItem.Gap)
+
+        // 14:30 (during active Deep work Up Now) -> auto-hidden
+        val activeSnap = TodayTimelineEngine.buildForDay(list, today, today, currentMinuteOfDay = 14 * 60 + 30, zoneId = zone)
+        val activeItems = groupTimelineEntriesForSpine(activeSnap.entries, isToday = true, currentMinuteOfDay = activeSnap.currentMinuteOfDay)
+        assertTrue(activeItems.none { it is TimelineRenderItem.NowMarker })
+
+        // 21:15 (after last task) -> NowMarker at end
+        val lateSnap = TodayTimelineEngine.buildForDay(list, today, today, currentMinuteOfDay = 21 * 60 + 15, zoneId = zone)
+        val lateItems = groupTimelineEntriesForSpine(lateSnap.entries, isToday = true, currentMinuteOfDay = lateSnap.currentMinuteOfDay)
+        assertTrue(lateItems.last() is TimelineRenderItem.NowMarker)
+
+        // Tomorrow -> never shows NowMarker
+        val tomorrowItems = groupTimelineEntriesForSpine(midSnap.entries, isToday = false, currentMinuteOfDay = 8 * 60 + 52)
+        assertTrue(tomorrowItems.none { it is TimelineRenderItem.NowMarker })
     }
 }

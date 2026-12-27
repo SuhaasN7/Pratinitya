@@ -92,7 +92,13 @@ class TaskViewModel @Inject constructor(
     val inboxTasks: StateFlow<List<Task>> = tasks
         .map { list ->
             list.filter {
-                it.status == TaskStatus.OPEN && it.scheduleBucket == ScheduleBucket.INBOX
+                it.status == TaskStatus.OPEN && (
+                    it.scheduleBucket == ScheduleBucket.INBOX ||
+                        (it.scheduleBucket == ScheduleBucket.ANYTIME &&
+                            it.areaId == null &&
+                            it.projectId == null &&
+                            it.scheduledDateEpochDay == null)
+                    )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -125,7 +131,8 @@ class TaskViewModel @Inject constructor(
                     task.scheduledDateEpochDay < today
                 !isOverdueOpen &&
                     task.scheduleBucket == ScheduleBucket.EVENING &&
-                    (task.status == TaskStatus.OPEN || isCompletedToday(task, today))
+                    (task.status == TaskStatus.OPEN ||
+                        (task.status == TaskStatus.COMPLETED && isCompletedToday(task, today)))
             }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -155,6 +162,8 @@ class TaskViewModel @Inject constructor(
                         zoneId = zone
                     )
                 }
+                .thenBy { if (it.first.sortOrder > 0) 0 else 1 }
+                .thenBy { it.first.sortOrder }
                 .thenByDescending { it.first.priority.level }
         ).map { it.first }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -235,7 +244,8 @@ class TaskViewModel @Inject constructor(
         }
         val focusedSecondsToday = allSessions
             .filter { session ->
-                (session.phase == PomodoroPhase.FOCUS || session.phase == PomodoroPhase.FREE_TRACK) &&
+                session.status != TimeSessionStatus.CANCELED &&
+                    (session.phase == PomodoroPhase.FOCUS || session.phase == PomodoroPhase.FREE_TRACK) &&
                     Instant.ofEpochMilli(session.startedAtMillis).atZone(zone).toLocalDate().toEpochDay() == todayDay
             }
             .sumOf { it.elapsedSeconds }
@@ -288,24 +298,22 @@ class TaskViewModel @Inject constructor(
                     _timerElapsedSeconds.value = currentElapsed
 
                     if (session.isPomodoroExpired(now)) {
-                        val target = session.targetDurationSeconds ?: currentElapsed
-                        repository.updateTimeSession(
-                            session.copy(
-                                status = TimeSessionStatus.COMPLETED,
-                                elapsedSeconds = target,
-                                endedAtMillis = now
-                            )
+                        val completed = repository.completePomodoroSessionIfRunning(
+                            sessionId = session.id,
+                            completedAtMillis = now
                         )
-                        feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
-                        if (session.mode == TimeTrackingMode.POMODORO) {
-                            _pomodoroCompletionPrompt.value = PomodoroCompletionPrompt(
-                                completedPhase = session.phase,
-                                taskId = session.taskId,
-                                completedAtMillis = now
-                            )
+                        if (completed != null) {
+                            feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
+                            if (completed.mode == TimeTrackingMode.POMODORO) {
+                                _pomodoroCompletionPrompt.value = PomodoroCompletionPrompt(
+                                    completedPhase = completed.phase,
+                                    taskId = completed.taskId,
+                                    completedAtMillis = now
+                                )
+                            }
+                            widgetUpdater.refreshAllWidgets()
                         }
                         focusTimerController.syncSession(null, null)
-                        widgetUpdater.refreshAllWidgets()
                         return@collectLatest
                     }
 
@@ -323,23 +331,21 @@ class TaskViewModel @Inject constructor(
                                 val updatedElapsed = session.computeElapsedSeconds(tickNow)
                                 _timerElapsedSeconds.value = updatedElapsed
                                 if (session.isPomodoroExpired(tickNow)) {
-                                    val target = session.targetDurationSeconds ?: updatedElapsed
-                                    repository.updateTimeSession(
-                                        session.copy(
-                                            status = TimeSessionStatus.COMPLETED,
-                                            elapsedSeconds = target,
-                                            endedAtMillis = tickNow
-                                        )
+                                    val completed = repository.completePomodoroSessionIfRunning(
+                                        sessionId = session.id,
+                                        completedAtMillis = tickNow
                                     )
-                                    feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
-                                    if (session.mode == TimeTrackingMode.POMODORO) {
-                                        _pomodoroCompletionPrompt.value = PomodoroCompletionPrompt(
-                                            completedPhase = session.phase,
-                                            taskId = session.taskId,
-                                            completedAtMillis = tickNow
-                                        )
+                                    if (completed != null) {
+                                        feedbackManager.playCue(SoundCue.POMODORO_COMPLETE)
+                                        if (completed.mode == TimeTrackingMode.POMODORO) {
+                                            _pomodoroCompletionPrompt.value = PomodoroCompletionPrompt(
+                                                completedPhase = completed.phase,
+                                                taskId = completed.taskId,
+                                                completedAtMillis = tickNow
+                                            )
+                                        }
+                                        widgetUpdater.refreshAllWidgets()
                                     }
-                                    widgetUpdater.refreshAllWidgets()
                                     break
                                 }
                             }
@@ -466,11 +472,7 @@ class TaskViewModel @Inject constructor(
         refreshCurrentTime()
         viewModelScope.launch {
             repository.updateTask(task)
-            if (task.status == TaskStatus.OPEN) {
-                rescheduleFutureReminders(task)
-            } else {
-                cancelTaskReminders(task)
-            }
+            syncRemindersForTask(task)
             widgetUpdater.refreshAllWidgets()
         }
     }
@@ -478,12 +480,30 @@ class TaskViewModel @Inject constructor(
     fun toggleComplete(task: Task) {
         viewModelScope.launch {
             val completing = !task.isCompleted
-            repository.toggleComplete(task, completionDate = clockProvider.today())
+            val existingReminders = repository.getRemindersForTaskOnce(task.id)
+            val result = repository.toggleComplete(
+                task = task,
+                completionDate = clockProvider.today(),
+                zoneId = clockProvider.zoneId()
+            )
             if (completing) {
-                cancelTaskReminders(task)
+                (existingReminders.map { it.id } + task.reminders.map { it.id })
+                    .distinct()
+                    .forEach { reminderScheduler.cancelReminder(it) }
+                val now = clockProvider.nowMillis()
+                result.createdReminders
+                    .filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }
+                    .forEach { reminder ->
+                        reminderScheduler.scheduleReminder(
+                            reminderId = reminder.id,
+                            taskTitle = result.nextTaskTitle,
+                            taskNotes = result.nextTaskNotes,
+                            triggerAtMillis = reminder.triggerAtMillis
+                        )
+                    }
                 feedbackManager.playCue(SoundCue.TASK_COMPLETE)
             } else {
-                rescheduleFutureReminders(task)
+                syncRemindersForTask(task.copy(status = TaskStatus.OPEN))
                 feedbackManager.performLightTickHaptic()
             }
             widgetUpdater.refreshAllWidgets()
@@ -548,7 +568,13 @@ class TaskViewModel @Inject constructor(
     fun bulkMoveToToday(selectedTasks: List<Task>) {
         if (selectedTasks.isEmpty()) return
         viewModelScope.launch {
-            repository.bulkMoveToToday(selectedTasks, todayEpochDay = clockProvider.today().toEpochDay())
+            val todayEpochDay = clockProvider.today().toEpochDay()
+            repository.bulkMoveToToday(selectedTasks, todayEpochDay = todayEpochDay)
+            selectedTasks.forEach { task ->
+                repository.getTaskSnapshot(task.id)?.let { updated ->
+                    syncRemindersForTask(updated)
+                }
+            }
             feedbackManager.playCue(SoundCue.TASK_SAVED)
             widgetUpdater.refreshAllWidgets()
         }
@@ -711,7 +737,7 @@ class TaskViewModel @Inject constructor(
 
     // --- Subtasks ---
 
-    fun addSubtask(taskId: Long, title: String, sortOrder: Int = 0) {
+    fun addSubtask(taskId: Long, title: String, sortOrder: Int? = null) {
         if (title.isBlank()) return
         viewModelScope.launch {
             repository.addSubtask(taskId = taskId, title = title.trim(), sortOrder = sortOrder)
@@ -777,6 +803,23 @@ class TaskViewModel @Inject constructor(
                     triggerAtMillis = reminder.triggerAtMillis
                 )
             }
+        }
+    }
+
+    private suspend fun syncRemindersForTask(task: Task) {
+        val syncResult = repository.syncRemindersForUpdatedTask(
+            task = task,
+            zoneId = clockProvider.zoneId(),
+            nowMillis = clockProvider.nowMillis()
+        )
+        syncResult.reminderIdsToCancel.forEach { reminderScheduler.cancelReminder(it) }
+        syncResult.remindersToSchedule.forEach { reminder ->
+            reminderScheduler.scheduleReminder(
+                reminderId = reminder.id,
+                taskTitle = task.title,
+                taskNotes = task.notes,
+                triggerAtMillis = reminder.triggerAtMillis
+            )
         }
     }
 
@@ -877,20 +920,38 @@ class TaskViewModel @Inject constructor(
         task: Task,
         epochDay: Long,
         startTimeMinutes: Int? = task.scheduledTimeMinutes,
-        endTimeMinutes: Int? = task.endTimeMinutes
+        endTimeMinutes: Int? = task.endTimeMinutes,
+        endDateEpochDay: Long? = null
     ) {
         val todayEpoch = clockProvider.today().toEpochDay()
         val bucket = when {
             epochDay <= todayEpoch -> ScheduleBucket.TODAY
             else -> ScheduleBucket.SCHEDULED
         }
+        val normalizedEndTime = endTimeMinutes?.let {
+            if (it >= 24 * 60) it % (24 * 60) else it.coerceIn(0, 23 * 60 + 59)
+        }
+        val extraOvernightDays = endTimeMinutes?.let {
+            if (it >= 24 * 60) (it / (24 * 60)).toLong() else 0L
+        } ?: 0L
+        val resolvedEndDate = when {
+            endDateEpochDay != null -> endDateEpochDay + extraOvernightDays
+            extraOvernightDays > 0L -> epochDay + extraOvernightDays
+            normalizedEndTime != null && startTimeMinutes != null && normalizedEndTime < startTimeMinutes -> epochDay + 1L
+            task.endDateEpochDay != null && task.scheduledDateEpochDay != null -> {
+                val spanDays = (task.endDateEpochDay - task.scheduledDateEpochDay).coerceAtLeast(0L)
+                if (spanDays > 0L || normalizedEndTime != null) epochDay + spanDays else null
+            }
+            normalizedEndTime != null -> epochDay
+            else -> null
+        }
         updateTask(
             task.copy(
                 scheduleBucket = bucket,
                 scheduledDateEpochDay = epochDay,
                 scheduledTimeMinutes = startTimeMinutes,
-                endDateEpochDay = if (endTimeMinutes != null) epochDay else null,
-                endTimeMinutes = endTimeMinutes
+                endDateEpochDay = resolvedEndDate,
+                endTimeMinutes = normalizedEndTime
             )
         )
     }
@@ -914,14 +975,23 @@ class TaskViewModel @Inject constructor(
         durationMinutes: Int? = null
     ) {
         val safeStart = startTimeMinutes.coerceIn(0, 23 * 60 + 59)
-        val safeEnd = durationMinutes?.let { mins ->
-            (safeStart + mins.coerceAtLeast(5)).coerceAtMost(24 * 60)
+        val rawEnd = durationMinutes?.let { mins ->
+            safeStart + mins.coerceAtLeast(5)
+        }
+        val (resolvedEndDay, safeEnd) = when {
+            rawEnd == null -> null to null
+            rawEnd >= 24 * 60 -> {
+                val extraDays = (rawEnd / (24 * 60)).toLong()
+                (epochDay + extraDays) to (rawEnd % (24 * 60))
+            }
+            else -> epochDay to rawEnd
         }
         moveTaskToDate(
             task = task,
             epochDay = epochDay,
             startTimeMinutes = safeStart,
-            endTimeMinutes = safeEnd
+            endTimeMinutes = safeEnd,
+            endDateEpochDay = resolvedEndDay
         )
     }
 
@@ -974,17 +1044,7 @@ class TaskViewModel @Inject constructor(
         _pomodoroCompletionPrompt.value = null
         viewModelScope.launch {
             val now = clockProvider.nowMillis()
-            val current = activeTimeSession.value ?: repository.getActiveTimeSessionOnce()
-            if (current != null) {
-                repository.updateTimeSession(
-                    current.copy(
-                        status = TimeSessionStatus.CANCELED,
-                        elapsedSeconds = current.computeElapsedSeconds(now),
-                        endedAtMillis = now
-                    )
-                )
-            }
-            repository.startTimeSession(
+            repository.replaceActiveTimeSession(
                 taskId = taskId,
                 mode = mode,
                 phase = phase,

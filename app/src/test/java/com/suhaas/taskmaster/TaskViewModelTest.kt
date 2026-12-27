@@ -301,6 +301,53 @@ class TaskViewModelTest {
     }
 
     @Test
+    fun scheduleTaskTimeSlot_wrapsMidnightInsteadOfPersisting1440() = runTest(testDispatcher) {
+        val today = LocalDate.of(2026, 12, 27)
+        val todayEpoch = today.toEpochDay()
+        val clock = FakeClockProvider(
+            currentMillis = today.atTime(10, 0).toInstant(ZoneOffset.UTC).toEpochMilli(),
+            zone = ZoneOffset.UTC
+        )
+        val taskDao = FakeTaskDao(
+            listOf(TaskEntity(id = 1L, title = "Late stretch", scheduleBucket = ScheduleBucket.TODAY, scheduledDateEpochDay = todayEpoch))
+        )
+        val viewModel = createViewModel(taskDao = taskDao, clock = clock)
+        val collectors = collectBuckets(viewModel)
+        try {
+            runCurrent()
+            val task = viewModel.tasks.value.single()
+
+            viewModel.scheduleTaskTimeSlot(
+                task = task,
+                epochDay = todayEpoch,
+                startTimeMinutes = 23 * 60 + 30,
+                durationMinutes = 30
+            )
+            runCurrent()
+
+            val updated = viewModel.tasks.value.single()
+            assertEquals(23 * 60 + 30, updated.scheduledTimeMinutes)
+            assertEquals(todayEpoch + 1, updated.endDateEpochDay)
+            assertEquals(0, updated.endTimeMinutes)
+
+            viewModel.scheduleTaskTimeSlot(
+                task = updated,
+                epochDay = todayEpoch,
+                startTimeMinutes = 23 * 60 + 30,
+                durationMinutes = 60
+            )
+            runCurrent()
+
+            val overnight = viewModel.tasks.value.single()
+            assertEquals(todayEpoch + 1, overnight.endDateEpochDay)
+            assertEquals(30, overnight.endTimeMinutes)
+        } finally {
+            collectors.forEach { it.cancel() }
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun normalizeAttachmentUrl_prependsHttpsOnlyWhenSchemeMissing() {
         assertEquals("https://example.com/docs", normalizeAttachmentUrl("example.com/docs"))
         assertEquals("https://example.com", normalizeAttachmentUrl("  example.com  "))
@@ -587,6 +634,9 @@ class TaskViewModelTest {
             endTimeMinutes = null
         )
         assertNull(computeRescheduledEndMinutes(startOnly, 12 * 60 + 30))
+
+        // Late-night reschedule wraps cleanly past midnight instead of producing 1440
+        assertEquals(30, computeRescheduledEndMinutes(ranged, 23 * 60 + 15))
     }
 
     private fun createViewModel(

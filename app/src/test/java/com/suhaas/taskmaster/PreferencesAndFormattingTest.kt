@@ -75,6 +75,12 @@ class PreferencesAndFormattingTest {
         val longFocus = orderedPomodoroPresets(60)
         assertEquals(listOf(5, 15, 60), longFocus.map { it.durationMinutes })
         assertEquals(3600, longFocus.last().durationSeconds)
+
+        val fifteenMinFocus = orderedPomodoroPresets(15)
+        assertEquals(listOf("5m", "15m Break", "15m Focus"), fifteenMinFocus.map { it.label })
+
+        val fiveMinFocus = orderedPomodoroPresets(5)
+        assertEquals(listOf("5m Break", "5m Focus", "15m"), fiveMinFocus.map { it.label })
     }
 
     @Test

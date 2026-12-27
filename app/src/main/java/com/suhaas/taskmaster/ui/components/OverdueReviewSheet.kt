@@ -61,7 +61,8 @@ internal fun computeRescheduledEndMinutes(task: Task, newStartMinutes: Int): Int
     val oldEnd = task.endTimeMinutes ?: return null
     val duration = oldEnd - oldStart
     if (duration <= 0) return null
-    return (newStartMinutes + duration).coerceAtMost(24 * 60)
+    val rawEnd = newStartMinutes + duration
+    return if (rawEnd >= 24 * 60) rawEnd % (24 * 60) else rawEnd
 }
 
 @Composable

@@ -61,15 +61,16 @@ class TodayTasksWidget : GlanceAppWidget() {
         val repository = ep.taskRepository()
         val prefsRepo = ep.preferencesRepository()
         val clock = ep.clockProvider()
-        val initialTasks = runCatching { repository.getTasks().first() }.getOrDefault(emptyList())
+        val tasksFlow = repository.getTasks()
+        val initialTasks = runCatching { tasksFlow.first() }.getOrDefault(emptyList())
 
         provideContent {
             // Observe refresh token so explicit updateAppWidgetState bumps always recompose
             val prefsState = currentState<Preferences>()
             val _refreshTick = prefsState[WidgetRefreshHelper.REFRESH_TS_KEY] ?: 0L
 
-            // Collect live Room Flow so changes made while the Glance session is active appear immediately
-            val liveTasks by repository.getTasks().collectAsState(initial = initialTasks)
+            // Collect cached Room Flow so changes made while the Glance session is active appear immediately
+            val liveTasks by tasksFlow.collectAsState(initial = initialTasks)
             val appPrefs by prefsRepo.preferences.collectAsState()
             val use24Hour = prefsRepo.resolveUse24Hour(appPrefs.timeFormat)
 
@@ -106,8 +107,25 @@ class CompleteTaskWidgetAction : ActionCallback {
             ?: return
 
         if (task.status == TaskStatus.OPEN && !task.isDeleted) {
-            repository.toggleComplete(task, completionDate = ep.clockProvider().today())
-            task.reminders.forEach { rem -> ep.reminderScheduler().cancelReminder(rem.id) }
+            val clock = ep.clockProvider()
+            val taskReminders = repository.getRemindersForTaskOnce(taskId)
+            val result = repository.toggleComplete(
+                task = task,
+                completionDate = clock.today(),
+                zoneId = clock.zoneId()
+            )
+            taskReminders.forEach { rem -> ep.reminderScheduler().cancelReminder(rem.id) }
+            val now = clock.nowMillis()
+            result.createdReminders
+                .filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }
+                .forEach { rem ->
+                    ep.reminderScheduler().scheduleReminder(
+                        reminderId = rem.id,
+                        taskTitle = result.nextTaskTitle,
+                        taskNotes = result.nextTaskNotes,
+                        triggerAtMillis = rem.triggerAtMillis
+                    )
+                }
             ep.feedbackManager().playCue(SoundCue.TASK_COMPLETE)
         }
 

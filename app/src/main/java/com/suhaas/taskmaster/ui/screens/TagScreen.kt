@@ -59,6 +59,7 @@ fun TagScreen(
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,
+        allowAdd = tag != null,
         defaultBucket = ScheduleBucket.INBOX,
         onMenuClick = onMenuClick,
         onTaskClick = onOpenTask,

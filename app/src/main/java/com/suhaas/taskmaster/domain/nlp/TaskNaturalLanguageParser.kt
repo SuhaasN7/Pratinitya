@@ -64,9 +64,9 @@ data class ParsedTaskInput(
  */
 object TaskNaturalLanguageParser {
 
-    private val PRIORITY_HIGH_REGEX = Regex("""(?i)(?:(?<!\S)!!!(?!\S)|(?<!\S)!high\b|\bp1\b|\bhigh\s+priority\b)""")
-    private val PRIORITY_MEDIUM_REGEX = Regex("""(?i)(?:(?<!\S)!!(?!\S)|(?<!\S)!med(?:ium)?\b|\bp2\b|\bmed(?:ium)?\s+priority\b)""")
-    private val PRIORITY_LOW_REGEX = Regex("""(?i)(?:(?<!\S)!low\b|\bp3\b|\blow\s+priority\b)""")
+    private val PRIORITY_HIGH_REGEX = Regex("""(?i)(?:(?<!\S)!!!(?!\S)|(?<!\S)!high\b|(?<!\S)p1\b|\bhigh\s+priority\b)""")
+    private val PRIORITY_MEDIUM_REGEX = Regex("""(?i)(?:(?<!\S)!!(?!\S)|(?<!\S)!med(?:ium)?\b|(?<!\S)p2\b|\bmed(?:ium)?\s+priority\b)""")
+    private val PRIORITY_LOW_REGEX = Regex("""(?i)(?:(?<!\S)!low\b|(?<!\S)p3\b|\blow\s+priority\b)""")
     private val HASHTAG_TOKEN_REGEX = Regex("""(?<!\S)#([A-Za-z0-9][A-Za-z0-9_-]{0,29})(?=\s|$|[,.;!?])""")
     private val SPOKEN_TAG_REGEX = Regex("""(?i)\b(?:hashtag|tag)\s+([A-Za-z0-9][A-Za-z0-9_-]{0,29})\b""")
 
@@ -85,14 +85,14 @@ object TaskNaturalLanguageParser {
     private val RECUR_WEEKDAYS_REGEX = Regex("""(?i)\bevery\s+weekdays?\b""")
     private val RECUR_WEEKENDS_REGEX = Regex("""(?i)\bevery\s+weekends?\b""")
     private val RECUR_DAYS_LIST_REGEX = Regex(
-        """(?i)\bevery\s+($WEEKDAY_TOKEN(?:\s*(?:,|\band\b|&)\s*$WEEKDAY_TOKEN)*)\b"""
+        """(?i)\bevery\s+($WEEKDAY_TOKEN(?:\s*(?:,\s*(?:\band\b|&)?|\band\b|&)\s*$WEEKDAY_TOKEN)*)\b"""
     )
     private val RECUR_SIMPLE_REGEX = Regex("""(?i)\b(?:every\s+(day|week|month|year)|(daily|weekly|monthly|yearly))\b""")
 
     private val DATE_CORE_EXPR =
         """(?:today|tomorrow|tmrw|next\s+week|in\s+\d+\s+(?:days?|weeks?|months?)|(?:(?:this|next)\s+)?$WEEKDAY_TOKEN|$MONTH_TOKEN\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?\s+$MONTH_TOKEN)"""
 
-    private val DEADLINE_REGEX = Regex("""(?i)\b(?:due|deadline|by)\s+($DATE_CORE_EXPR)\b""")
+    private val DEADLINE_REGEX = Regex("""(?i)\b(?:(?:due|deadline)(?:\s+on)?|by)\s+($DATE_CORE_EXPR)\b""")
 
     private val EVENING_REGEX = Regex("""(?i)\b(?:this\s+evening|tonight)\b""")
     private val TODAY_REGEX = Regex("""(?i)\btoday\b""")
@@ -211,16 +211,16 @@ object TaskNaturalLanguageParser {
         var reminderOffsetBefore: Int? = null
         var reminderRelativeFromNow: Int? = null
         REMIND_BEFORE_REGEX.find(input)?.let { m ->
-            val value = m.groupValues[1].toIntOrNull()
-            if (value != null && value > 0 && claim(m.range, ParsedTokenKind.REMINDER)) {
-                reminderOffsetBefore = toMinutes(value, m.groupValues[2])
+            val minutes = m.groupValues[1].toLongOrNull()?.let { toMinutes(it, m.groupValues[2]) }
+            if (minutes != null && claim(m.range, ParsedTokenKind.REMINDER)) {
+                reminderOffsetBefore = minutes
             }
         }
         if (reminderOffsetBefore == null) {
             REMIND_IN_REGEX.find(input)?.let { m ->
-                val value = m.groupValues[1].toIntOrNull()
-                if (value != null && value > 0 && claim(m.range, ParsedTokenKind.REMINDER)) {
-                    reminderRelativeFromNow = toMinutes(value, m.groupValues[2])
+                val minutes = m.groupValues[1].toLongOrNull()?.let { toMinutes(it, m.groupValues[2]) }
+                if (minutes != null && claim(m.range, ParsedTokenKind.REMINDER)) {
+                    reminderRelativeFromNow = minutes
                 }
             }
         }
@@ -573,13 +573,16 @@ object TaskNaturalLanguageParser {
     }
 
     private fun addRelativeDate(today: LocalDate, amount: Long, unitRaw: String): LocalDate? {
+        if (amount <= 0L) return null
         val unit = unitRaw.lowercase()
-        return when {
-            unit.startsWith("day") -> today.plusDays(amount)
-            unit.startsWith("week") -> today.plusWeeks(amount)
-            unit.startsWith("month") -> today.plusMonths(amount)
-            else -> null
-        }
+        return runCatching {
+            when {
+                unit.startsWith("day") && amount <= MAX_RELATIVE_DAYS -> today.plusDays(amount)
+                unit.startsWith("week") && amount <= MAX_RELATIVE_WEEKS -> today.plusWeeks(amount)
+                unit.startsWith("month") && amount <= MAX_RELATIVE_MONTHS -> today.plusMonths(amount)
+                else -> null
+            }
+        }.getOrNull()
     }
 
     private fun resolveWeekday(
@@ -610,8 +613,21 @@ object TaskNaturalLanguageParser {
         }
     }
 
-    private fun toMinutes(amount: Int, unitRaw: String): Int =
-        if (unitRaw.lowercase().startsWith("h")) amount * 60 else amount
+    private fun toMinutes(amount: Long, unitRaw: String): Int? {
+        if (amount <= 0L) return null
+        val minutes = if (unitRaw.lowercase().startsWith("h")) {
+            if (amount > MAX_REMINDER_MINUTES / 60L) return null
+            amount * 60L
+        } else {
+            amount
+        }
+        return if (minutes in 1L..MAX_REMINDER_MINUTES) minutes.toInt() else null
+    }
+
+    private const val MAX_RELATIVE_DAYS = 36_500L
+    private const val MAX_RELATIVE_WEEKS = 5_200L
+    private const val MAX_RELATIVE_MONTHS = 1_200L
+    private const val MAX_REMINDER_MINUTES = 365L * 24L * 60L
 
     private fun parseFrequencyUnit(raw: String): RecurrenceFrequency? = when (raw.lowercase()) {
         "day", "days", "daily" -> RecurrenceFrequency.DAILY

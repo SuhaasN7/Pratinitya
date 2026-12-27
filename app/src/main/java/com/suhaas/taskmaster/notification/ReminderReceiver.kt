@@ -12,6 +12,7 @@ import com.suhaas.taskmaster.MainActivity
 import com.suhaas.taskmaster.R
 import com.suhaas.taskmaster.data.repository.TaskRepository
 import com.suhaas.taskmaster.domain.model.TaskStatus
+import com.suhaas.taskmaster.domain.time.ClockProvider
 import com.suhaas.taskmaster.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,9 @@ class ReminderReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var widgetUpdater: WidgetUpdater
+
+    @Inject
+    lateinit var clockProvider: ClockProvider
 
     override fun onReceive(context: Context, intent: Intent) {
         val reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, 0L)
@@ -102,8 +106,27 @@ class ReminderReceiver : BroadcastReceiver() {
         if (resolvedTaskId > 0L) {
             val task = repository.getTaskSnapshot(resolvedTaskId)
             if (task != null && task.status == TaskStatus.OPEN && !task.isDeleted) {
-                repository.toggleComplete(task)
-                task.reminders.forEach { rem -> reminderScheduler.cancelReminder(rem.id) }
+                val taskReminders = repository.getRemindersForTaskOnce(resolvedTaskId)
+                val result = repository.toggleComplete(
+                    task = task,
+                    completionDate = clockProvider.today(),
+                    zoneId = clockProvider.zoneId()
+                )
+                taskReminders.forEach { rem ->
+                    reminderScheduler.cancelReminder(rem.id)
+                    NotificationManagerCompat.from(context).cancel(rem.id.toInt())
+                }
+                val now = clockProvider.nowMillis()
+                result.createdReminders
+                    .filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }
+                    .forEach { rem ->
+                        reminderScheduler.scheduleReminder(
+                            reminderId = rem.id,
+                            taskTitle = result.nextTaskTitle,
+                            taskNotes = result.nextTaskNotes,
+                            triggerAtMillis = rem.triggerAtMillis
+                        )
+                    }
                 widgetUpdater.refreshAllWidgets()
             }
         }
@@ -135,97 +158,6 @@ class ReminderReceiver : BroadcastReceiver() {
         NotificationManagerCompat.from(context).cancel(reminderId.toInt())
     }
 
-    private fun postReminderNotification(
-        context: Context,
-        reminderId: Long,
-        taskId: Long,
-        title: String,
-        notes: String
-    ) {
-        ensureChannel(context)
-
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentIntent = PendingIntent.getActivity(
-            context,
-            reminderId.toInt(),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val completeIntent = buildActionPendingIntent(
-            context = context,
-            action = ACTION_COMPLETE,
-            requestCode = reminderId.toInt() * 3 + 1,
-            reminderId = reminderId,
-            taskId = taskId,
-            title = title,
-            notes = notes
-        )
-        val snooze15Intent = buildActionPendingIntent(
-            context = context,
-            action = ACTION_SNOOZE_15M,
-            requestCode = reminderId.toInt() * 3 + 2,
-            reminderId = reminderId,
-            taskId = taskId,
-            title = title,
-            notes = notes
-        )
-        val snooze1hIntent = buildActionPendingIntent(
-            context = context,
-            action = ACTION_SNOOZE_1H,
-            requestCode = reminderId.toInt() * 3 + 3,
-            reminderId = reminderId,
-            taskId = taskId,
-            title = title,
-            notes = notes
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(notes.ifBlank { "Scheduled reminder" })
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setAutoCancel(true)
-            .setContentIntent(contentIntent)
-            .addAction(0, "Complete", completeIntent)
-            .addAction(0, "Snooze 15m", snooze15Intent)
-            .addAction(0, "Snooze 1h", snooze1hIntent)
-            .build()
-
-        try {
-            NotificationManagerCompat.from(context).notify(reminderId.toInt(), notification)
-        } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS permission not granted on Android 13+; ignore safely.
-        }
-    }
-
-    private fun buildActionPendingIntent(
-        context: Context,
-        action: String,
-        requestCode: Int,
-        reminderId: Long,
-        taskId: Long,
-        title: String,
-        notes: String
-    ): PendingIntent {
-        val intent = Intent(context, ReminderReceiver::class.java).apply {
-            this.action = action
-            putExtra(EXTRA_REMINDER_ID, reminderId)
-            putExtra(EXTRA_TASK_ID, taskId)
-            putExtra(EXTRA_TASK_TITLE, title)
-            putExtra(EXTRA_TASK_NOTES, notes)
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
     companion object {
         const val CHANNEL_ID = "taskmaster_reminders"
         const val EXTRA_REMINDER_ID = "extra_reminder_id"
@@ -236,6 +168,97 @@ class ReminderReceiver : BroadcastReceiver() {
         const val ACTION_COMPLETE = "com.suhaas.taskmaster.action.REMINDER_COMPLETE"
         const val ACTION_SNOOZE_15M = "com.suhaas.taskmaster.action.REMINDER_SNOOZE_15M"
         const val ACTION_SNOOZE_1H = "com.suhaas.taskmaster.action.REMINDER_SNOOZE_1H"
+
+        fun postReminderNotification(
+            context: Context,
+            reminderId: Long,
+            taskId: Long,
+            title: String,
+            notes: String
+        ) {
+            ensureChannel(context)
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                reminderId.toInt(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val completeIntent = buildActionPendingIntent(
+                context = context,
+                action = ACTION_COMPLETE,
+                requestCode = reminderId.toInt() * 3 + 1,
+                reminderId = reminderId,
+                taskId = taskId,
+                title = title,
+                notes = notes
+            )
+            val snooze15Intent = buildActionPendingIntent(
+                context = context,
+                action = ACTION_SNOOZE_15M,
+                requestCode = reminderId.toInt() * 3 + 2,
+                reminderId = reminderId,
+                taskId = taskId,
+                title = title,
+                notes = notes
+            )
+            val snooze1hIntent = buildActionPendingIntent(
+                context = context,
+                action = ACTION_SNOOZE_1H,
+                requestCode = reminderId.toInt() * 3 + 3,
+                reminderId = reminderId,
+                taskId = taskId,
+                title = title,
+                notes = notes
+            )
+
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(notes.ifBlank { "Scheduled reminder" })
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent)
+                .addAction(0, "Complete", completeIntent)
+                .addAction(0, "Snooze 15m", snooze15Intent)
+                .addAction(0, "Snooze 1h", snooze1hIntent)
+                .build()
+
+            try {
+                NotificationManagerCompat.from(context).notify(reminderId.toInt(), notification)
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS permission not granted on Android 13+; ignore safely.
+            }
+        }
+
+        private fun buildActionPendingIntent(
+            context: Context,
+            action: String,
+            requestCode: Int,
+            reminderId: Long,
+            taskId: Long,
+            title: String,
+            notes: String
+        ): PendingIntent {
+            val intent = Intent(context, ReminderReceiver::class.java).apply {
+                this.action = action
+                putExtra(EXTRA_REMINDER_ID, reminderId)
+                putExtra(EXTRA_TASK_ID, taskId)
+                putExtra(EXTRA_TASK_TITLE, title)
+                putExtra(EXTRA_TASK_NOTES, notes)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
 
         fun ensureChannel(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.suhaas.taskmaster.data.repository.TaskRepository
+import com.suhaas.taskmaster.domain.model.TimeSessionStatus
 import com.suhaas.taskmaster.domain.time.ClockProvider
+import com.suhaas.taskmaster.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,9 @@ class BootReceiver : BroadcastReceiver() {
     @Inject
     lateinit var clockProvider: ClockProvider
 
+    @Inject
+    lateinit var widgetUpdater: WidgetUpdater
+
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action !in SUPPORTED_ACTIONS) return
@@ -35,8 +40,30 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                val nowMillis = clockProvider.nowMillis()
+                if (action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_TIME_CHANGED) {
+                    repository.recomputeOffsetRemindersForTimezone(
+                        zoneId = clockProvider.zoneId(),
+                        nowMillis = nowMillis
+                    )
+                }
+
+                // Deliver any un-triggered reminders that came due while the device was off
+                val dueReminders = repository.getDueRemindersWithTasks(nowMillis = nowMillis)
+                dueReminders.forEach { (reminder, task) ->
+                    repository.markReminderTriggered(reminder.id)
+                    ReminderReceiver.postReminderNotification(
+                        context = context,
+                        reminderId = reminder.id,
+                        taskId = task.id,
+                        title = task.title,
+                        notes = task.notes
+                    )
+                }
+
+                // Reschedule all future active reminders
                 val activeReminders = repository.getActiveFutureRemindersWithTasks(
-                    nowMillis = clockProvider.nowMillis()
+                    nowMillis = nowMillis
                 )
                 activeReminders.forEach { (reminder, task) ->
                     reminderScheduler.scheduleReminder(
@@ -45,6 +72,33 @@ class BootReceiver : BroadcastReceiver() {
                         taskNotes = task.notes,
                         triggerAtMillis = reminder.triggerAtMillis
                     )
+                }
+
+                // Recover any active Pomodoro timer wakeup alarm lost across reboot / clock shift
+                val activeSession = repository.getActiveTimeSessionOnce()
+                if (activeSession != null && activeSession.status == TimeSessionStatus.RUNNING) {
+                    val linkedTitle = activeSession.taskId?.let { repository.getTaskSnapshot(it)?.title }
+                    if (activeSession.isPomodoroExpired(nowMillis)) {
+                        val completed = repository.completePomodoroSessionIfRunning(
+                            sessionId = activeSession.id,
+                            completedAtMillis = nowMillis
+                        )
+                        if (completed != null) {
+                            FocusTimerService.ensureChannels(context)
+                            FocusTimerService.postCompletionAlert(context, completed, linkedTitle)
+                            widgetUpdater.refreshAllWidgets()
+                        }
+                    } else {
+                        val remaining = activeSession.remainingMillis(nowMillis)
+                        if (remaining != null && remaining > 0L) {
+                            FocusTimerAlarmReceiver.scheduleWakeup(
+                                context = context,
+                                sessionId = activeSession.id,
+                                taskTitle = linkedTitle,
+                                triggerAtMillis = nowMillis + remaining + 800L
+                            )
+                        }
+                    }
                 }
             } finally {
                 pendingResult.finish()

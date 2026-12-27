@@ -140,6 +140,42 @@ class ReorderAndStatsTest {
         val standalone = projectDao.getProjectById(10L)
         assertNull(standalone?.areaId)
         assertEquals("🚀", standalone?.iconName)
+
+        // Attempting to move into a deleted/nonexistent area must be ignored safely
+        repository.moveProjectToArea(
+            project = repository.getProjects().first().first { it.id == 10L },
+            targetAreaId = 999L
+        )
+        assertNull(projectDao.getProjectById(10L)?.areaId)
+
+        // Creating a task referencing deleted Area/Project drops stale FKs instead of failing
+        val created = repository.createTaskWithExtras(
+            com.suhaas.taskmaster.domain.model.NewTaskDraft(
+                title = "Orphan guarded task",
+                areaId = 999L,
+                projectId = 888L,
+                headingId = 777L
+            )
+        )
+        val savedTask = repository.getTaskSnapshot(created.taskId)
+        assertNotNull(savedTask)
+        assertNull(savedTask?.areaId)
+        assertNull(savedTask?.projectId)
+        assertNull(savedTask?.headingId)
+
+        // Adding subtasks without explicit sortOrder appends after max existing sortOrder
+        val subtaskDao = FakeSubtaskDao()
+        val subRepo = createTestRepository(subtaskDao = subtaskDao)
+        subtaskDao.insertSubtasks(
+            listOf(
+                com.suhaas.taskmaster.data.local.entity.SubtaskEntity(id = 1L, taskId = 50L, title = "First", sortOrder = 10),
+                com.suhaas.taskmaster.data.local.entity.SubtaskEntity(id = 2L, taskId = 50L, title = "Second", sortOrder = 20)
+            )
+        )
+        subRepo.addSubtask(taskId = 50L, title = "Third")
+        val ordered = subtaskDao.getSubtasksForTaskOnce(50L).sortedBy { it.sortOrder }
+        assertEquals(listOf("First", "Second", "Third"), ordered.map { it.title })
+        assertEquals(21, ordered.last().sortOrder)
     }
 
     @Test
@@ -231,6 +267,16 @@ class ReorderAndStatsTest {
                     startedAtMillis = yesterdayNoon,
                     endedAtMillis = yesterdayNoon + 1_500_000L,
                     elapsedSeconds = 1500
+                ),
+                TimeSessionEntity(
+                    id = 5L,
+                    mode = TimeTrackingMode.POMODORO,
+                    phase = PomodoroPhase.FOCUS,
+                    status = TimeSessionStatus.CANCELED,
+                    startedAtMillis = todayNoon - 900_000L,
+                    endedAtMillis = todayNoon - 300_000L,
+                    targetDurationSeconds = 1500,
+                    elapsedSeconds = 600
                 )
             )
         )
@@ -251,13 +297,109 @@ class ReorderAndStatsTest {
             runCurrent()
             val stats = viewModel.dailyFocusStats.value
             assertEquals(2, stats.completedToday)
-            // Only FOCUS + STOPWATCH sessions from today count (1500 + 600 = 2100s; SHORT_BREAK and yesterday excluded)
+            // Only non-canceled FOCUS + STOPWATCH sessions from today count (1500 + 600 = 2100s; SHORT_BREAK, CANCELED, and yesterday excluded)
             assertEquals(2100, stats.focusedSecondsToday)
             // Dec 18 + Dec 17 + Dec 16 = 3-day streak (Dec 15 missing breaks streak before Dec 14)
             assertEquals(3, stats.currentStreakDays)
             assertEquals(5, stats.totalCompleted)
         } finally {
             statsCollector.cancel()
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun moveProjectToArea_syncsChildTasksAreaAndPermanentDeletePreservesFocusSessions() = runTest(testDispatcher) {
+        val areaDao = FakeAreaDao(
+            listOf(
+                AreaEntity(id = 1L, title = "Work"),
+                AreaEntity(id = 2L, title = "Personal")
+            )
+        )
+        val projectDao = FakeProjectDao(
+            listOf(ProjectEntity(id = 10L, areaId = 1L, title = "Website"))
+        )
+        val taskDao = FakeTaskDao(
+            listOf(TaskEntity(id = 100L, title = "Ship hero", areaId = 1L, projectId = 10L))
+        )
+        val timeSessionDao = FakeTimeSessionDao()
+        timeSessionDao.insertSession(
+            TimeSessionEntity(
+                id = 55L,
+                taskId = 100L,
+                mode = TimeTrackingMode.POMODORO,
+                phase = PomodoroPhase.FOCUS,
+                status = TimeSessionStatus.COMPLETED,
+                startedAtMillis = 1_000L,
+                elapsedSeconds = 1500
+            )
+        )
+        val repository = createTestRepository(
+            taskDao = taskDao,
+            areaDao = areaDao,
+            projectDao = projectDao,
+            timeSessionDao = timeSessionDao
+        )
+
+        val proj = repository.getProjects().first().single()
+        repository.moveProjectToArea(proj, targetAreaId = 2L)
+        assertEquals(2L, taskDao.getTaskById(100L)?.areaId)
+
+        val task = repository.getTasks().first().single()
+        repository.permanentlyDeleteTask(task)
+        assertNull(taskDao.getTaskById(100L))
+        // Session preserved with taskId detached to null
+        val survivingSession = timeSessionDao.items.value.single()
+        assertNull(survivingSession.taskId)
+        assertEquals(1500, survivingSession.elapsedSeconds)
+    }
+
+    @Test
+    fun eveningTasks_excludesCanceledTasksWithCompletedTimestampToday() = runTest(testDispatcher) {
+        val zone = ZoneOffset.UTC
+        val today = LocalDate.of(2026, 12, 27)
+        val todayNoon = today.atTime(12, 0).toInstant(zone).toEpochMilli()
+        val clock = object : ClockProvider {
+            override fun nowMillis(): Long = todayNoon
+            override fun today(): LocalDate = today
+            override fun zoneId(): ZoneId = zone
+        }
+        val taskDao = FakeTaskDao(
+            listOf(
+                TaskEntity(
+                    id = 1L,
+                    title = "Open evening",
+                    scheduleBucket = ScheduleBucket.EVENING,
+                    scheduledDateEpochDay = today.toEpochDay(),
+                    status = TaskStatus.OPEN
+                ),
+                TaskEntity(
+                    id = 2L,
+                    title = "Canceled evening",
+                    scheduleBucket = ScheduleBucket.EVENING,
+                    scheduledDateEpochDay = today.toEpochDay(),
+                    status = TaskStatus.CANCELED,
+                    completedAt = todayNoon - 1_000L
+                )
+            )
+        )
+        val viewModel = TaskViewModel(
+            repository = createTestRepository(taskDao = taskDao),
+            reminderScheduler = object : ReminderScheduler {
+                override fun scheduleReminder(reminderId: Long, taskTitle: String, taskNotes: String, triggerAtMillis: Long) = Unit
+                override fun cancelReminder(reminderId: Long) = Unit
+            },
+            focusTimerController = object : FocusTimerController {
+                override fun syncSession(session: TimeSession?, taskTitle: String?) = Unit
+            },
+            clockProvider = clock
+        )
+        val collector = backgroundScope.launch { viewModel.eveningTasks.collect {} }
+        try {
+            runCurrent()
+            assertEquals(listOf("Open evening"), viewModel.eveningTasks.value.map { it.title })
+        } finally {
+            collector.cancel()
             viewModel.viewModelScope.cancel()
         }
     }

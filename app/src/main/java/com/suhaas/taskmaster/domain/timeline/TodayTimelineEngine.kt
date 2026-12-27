@@ -40,7 +40,8 @@ data class DayTimelineSnapshot(
     val unscheduledTasks: List<Task>,
     val totalPlannedMinutes: Int,
     val openCount: Int,
-    val completedCount: Int
+    val completedCount: Int,
+    val currentMinuteOfDay: Int = 0
 )
 
 /**
@@ -116,8 +117,9 @@ object TodayTimelineEngine {
             val start = task.scheduledTimeMinutes!!.coerceIn(0, MINUTES_PER_DAY - 1)
             val end = resolveEndMinutes(task)
             val duration = end?.let { (it - start).coerceAtLeast(1) }
-            if (duration != null) {
-                totalPlannedMinutes += duration
+            if (end != null) {
+                val plannedForDay = (minOf(end, MINUTES_PER_DAY) - start).coerceAtLeast(1)
+                totalPlannedMinutes += plannedForDay
             }
 
             if (maxEndSoFar >= 0 && start - maxEndSoFar >= MIN_FREE_GAP_MINUTES) {
@@ -200,7 +202,8 @@ object TodayTimelineEngine {
             unscheduledTasks = unscheduledTasks,
             totalPlannedMinutes = totalPlannedMinutes,
             openCount = allShown.count { !it.isCompleted },
-            completedCount = allShown.count { it.isCompleted }
+            completedCount = allShown.count { it.isCompleted },
+            currentMinuteOfDay = currentMinuteOfDay
         )
     }
 

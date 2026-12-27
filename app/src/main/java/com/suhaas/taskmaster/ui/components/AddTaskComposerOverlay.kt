@@ -285,45 +285,61 @@ fun AddTaskComposerOverlay(
     }
 
     fun applyParsedToManualDraft() {
-        val parsed = parsedInput ?: return
-        if (!parsed.hasMatches) return
-        updateTitleText(parsed.cleanTitle)
-        parsed.scheduleBucket?.let { selectedBucket = it }
-        parsed.scheduledDateEpochDay?.let { scheduledEpochDay = it }
-        parsed.scheduledTimeMinutes?.let { scheduledTimeMinutes = it }
-        parsed.deadlineEpochDay?.let { deadlineEpochDay = it }
-        parsed.priority?.let { selectedPriority = it }
-        if (parsed.projectId != null) {
-            selectedProjectId = parsed.projectId
-            selectedAreaId = parsed.areaId
-            selectedHeadingId = null
-            if (parsed.scheduleBucket == null && selectedBucket == ScheduleBucket.INBOX) {
-                selectedBucket = ScheduleBucket.ANYTIME
+        val parsed = parsedInput
+        if (parsed != null && parsed.hasMatches) {
+            updateTitleText(parsed.cleanTitle)
+            parsed.scheduleBucket?.let { bucket ->
+                selectedBucket = bucket
+                if ((bucket == ScheduleBucket.SOMEDAY || bucket == ScheduleBucket.INBOX) &&
+                    parsed.scheduledDateEpochDay == null
+                ) {
+                    scheduledEpochDay = null
+                    scheduledTimeMinutes = null
+                    endEpochDay = null
+                    endTimeMinutes = null
+                }
             }
-        } else if (parsed.areaId != null) {
-            selectedAreaId = parsed.areaId
-            selectedProjectId = null
-            selectedHeadingId = null
-            if (parsed.scheduleBucket == null && selectedBucket == ScheduleBucket.INBOX) {
-                selectedBucket = ScheduleBucket.ANYTIME
+            parsed.scheduledDateEpochDay?.let { scheduledEpochDay = it }
+            parsed.scheduledTimeMinutes?.let { scheduledTimeMinutes = it }
+            parsed.deadlineEpochDay?.let { deadlineEpochDay = it }
+            parsed.priority?.let { selectedPriority = it }
+            if (parsed.projectId != null) {
+                selectedProjectId = parsed.projectId
+                selectedAreaId = parsed.areaId
+                selectedHeadingId = null
+                if (parsed.scheduleBucket == null && selectedBucket == ScheduleBucket.INBOX) {
+                    selectedBucket = ScheduleBucket.ANYTIME
+                }
+            } else if (parsed.areaId != null) {
+                selectedAreaId = parsed.areaId
+                selectedProjectId = null
+                selectedHeadingId = null
+                if (parsed.scheduleBucket == null && selectedBucket == ScheduleBucket.INBOX) {
+                    selectedBucket = ScheduleBucket.ANYTIME
+                }
+            }
+            parsed.recurrenceRule?.let { recurrenceRule = it }
+            if (parsed.tagNames.isNotEmpty()) {
+                draftTagNames = (draftTagNames + parsed.tagNames).distinct()
+            }
+            resolveParsedReminder(
+                parsed = parsed,
+                resolvedDateEpochDay = parsed.scheduledDateEpochDay ?: scheduledEpochDay,
+                resolvedTimeMinutes = parsed.scheduledTimeMinutes ?: scheduledTimeMinutes
+            )?.let { rem ->
+                draftReminders = draftReminders + rem
             }
         }
-        parsed.recurrenceRule?.let { recurrenceRule = it }
-        if (parsed.tagNames.isNotEmpty()) {
-            draftTagNames = (draftTagNames + parsed.tagNames).distinct()
-        }
-        resolveParsedReminder(
-            parsed = parsed,
-            resolvedDateEpochDay = parsed.scheduledDateEpochDay ?: scheduledEpochDay,
-            resolvedTimeMinutes = parsed.scheduledTimeMinutes ?: scheduledTimeMinutes
-        )?.let { rem ->
-            draftReminders = draftReminders + rem
-        }
+        // Always disable implicit NLP overrides once in manual Full Details so manual fields are never overwritten
         nlpEnabled = false
     }
 
+    var isSaving by remember { mutableStateOf(false) }
+    var newTagInput by remember { mutableStateOf("") }
+
     fun resetDraft(preserveDayOnly: Boolean = false) {
         val todayEpoch = LocalDate.now().toEpochDay()
+        isSaving = false
         updateTitleText("")
         notesText = ""
         val resolvedDefaultDay = defaultScheduledEpochDay ?: when (defaultBucket) {
@@ -352,6 +368,7 @@ fun AddTaskComposerOverlay(
         draftReminders = emptyList()
         draftAttachments = emptyList()
         draftTagNames = emptyList()
+        newTagInput = ""
         nlpEnabled = appPrefs.nlpEnabledByDefault
         expandedRow = null
         if (!preserveDayOnly) {
@@ -366,21 +383,45 @@ fun AddTaskComposerOverlay(
     }
 
     fun commitSave(keepOpenForNext: Boolean = false) {
-        if (titleText.isBlank()) return
+        if (isSaving || titleText.isBlank()) return
+        isSaving = true
         val parsed = parsedInput?.takeIf { nlpEnabled && it.hasMatches }
         val finalTitle = parsed?.cleanTitle ?: titleText.trim()
         val finalBucket = parsed?.scheduleBucket ?: run {
             val destAssigned = (parsed?.projectId ?: selectedProjectId) != null || (parsed?.areaId ?: selectedAreaId) != null
             if (destAssigned && selectedBucket == ScheduleBucket.INBOX) ScheduleBucket.ANYTIME else selectedBucket
         }
-        val finalScheduledDay = parsed?.scheduledDateEpochDay ?: scheduledEpochDay
-        val finalScheduledTime = parsed?.scheduledTimeMinutes ?: scheduledTimeMinutes
-        val finalEndTime = if (parsed?.scheduledTimeMinutes != null && parsed.scheduledTimeMinutes != scheduledTimeMinutes) {
+        val isUnscheduledBucket = finalBucket == ScheduleBucket.SOMEDAY || finalBucket == ScheduleBucket.INBOX
+        val finalScheduledDay = when {
+            isUnscheduledBucket -> null
+            parsed?.scheduledDateEpochDay != null -> parsed.scheduledDateEpochDay
+            else -> scheduledEpochDay
+        }
+        val finalScheduledTime = if (isUnscheduledBucket) {
             null
         } else {
-            endTimeMinutes
+            parsed?.scheduledTimeMinutes ?: scheduledTimeMinutes
         }
-        val finalEndDay = if (finalEndTime != null) finalScheduledDay else endEpochDay
+        val finalEndTime = when {
+            isUnscheduledBucket -> null
+            parsed?.scheduledTimeMinutes != null && parsed.scheduledTimeMinutes != scheduledTimeMinutes -> null
+            else -> endTimeMinutes
+        }
+        val finalEndDay = when {
+            isUnscheduledBucket -> null
+            finalEndTime == null -> endEpochDay?.let { existing ->
+                if (finalScheduledDay != null) maxOf(existing, finalScheduledDay) else existing
+            }
+            finalScheduledDay == null -> endEpochDay
+            else -> {
+                val candidate = endEpochDay?.let { maxOf(it, finalScheduledDay) } ?: finalScheduledDay
+                if (finalScheduledTime != null && candidate == finalScheduledDay && finalEndTime < finalScheduledTime) {
+                    finalScheduledDay + 1L
+                } else {
+                    candidate
+                }
+            }
+        }
         val finalDeadlineDay = parsed?.deadlineEpochDay ?: deadlineEpochDay
         val finalDeadlineTime = deadlineTimeMinutes
         val finalPriority = parsed?.priority ?: selectedPriority
@@ -392,14 +433,43 @@ fun AddTaskComposerOverlay(
         }
         val finalHeadingId = if (finalProjectId == selectedProjectId) selectedHeadingId else null
         val finalRecurrence = parsed?.recurrenceRule ?: recurrenceRule
-        val parsedReminder = parsed?.let {
-            resolveParsedReminder(it, finalScheduledDay, finalScheduledTime)
+        val finalReminders = if (finalBucket == ScheduleBucket.SOMEDAY) {
+            emptyList()
+        } else {
+            val recomputedDraftReminders = draftReminders.mapNotNull { rem ->
+                val offset = rem.offsetMinutesBefore
+                if (offset != null) {
+                    val recomputedTrigger = com.suhaas.taskmaster.data.repository.TaskRepository
+                        .computeOffsetReminderTriggerMillis(
+                            scheduledDateEpochDay = finalScheduledDay,
+                            scheduledTimeMinutes = finalScheduledTime,
+                            deadlineEpochDay = finalDeadlineDay,
+                            deadlineTimeMinutes = finalDeadlineTime,
+                            offsetMinutesBefore = offset,
+                            zoneId = ZoneId.systemDefault()
+                        ) ?: return@mapNotNull null
+                    rem.copy(triggerAtMillis = recomputedTrigger)
+                } else {
+                    rem
+                }
+            }
+            val parsedReminder = parsed?.let {
+                resolveParsedReminder(it, finalScheduledDay, finalScheduledTime)
+            }
+            if (parsedReminder != null && recomputedDraftReminders.none {
+                    kotlin.math.abs(it.triggerAtMillis - parsedReminder.triggerAtMillis) < 30_000L
+                }
+            ) {
+                recomputedDraftReminders + parsedReminder
+            } else {
+                recomputedDraftReminders
+            }
         }
-        val finalReminders = if (parsedReminder != null) draftReminders + parsedReminder else draftReminders
 
         val pendingSubtask = newSubtaskInput.trim()
         val finalSubtasks = if (pendingSubtask.isNotEmpty()) draftSubtasks + pendingSubtask else draftSubtasks
-        val finalTags = (draftTagNames + parsed?.tagNames.orEmpty())
+        val pendingTag = Tag.normalizeName(newTagInput)
+        val finalTags = (draftTagNames + parsed?.tagNames.orEmpty() + listOfNotNull(pendingTag.takeIf { it.isNotEmpty() }))
             .map { Tag.normalizeName(it) }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -446,6 +516,10 @@ fun AddTaskComposerOverlay(
     var miniVisualReady by remember { mutableStateOf(stage != ComposerStage.FAB) }
 
     LaunchedEffect(stage) {
+        val fromStage = previousStage
+        // Update previousStage immediately before any suspend/delay so rapid reopen (<280ms)
+        // always recognizes comingFromFab == true and resets any stale draft cleanly.
+        previousStage = stage
         when (stage) {
             ComposerStage.FAB -> {
                 miniVisualReady = false
@@ -457,11 +531,12 @@ fun AddTaskComposerOverlay(
                 }
             }
             ComposerStage.MINI -> {
-                val comingFromFab = previousStage == ComposerStage.FAB
+                val comingFromFab = fromStage == ComposerStage.FAB
                 if (comingFromFab) {
                     resetDraft()
                     miniVisualReady = false
                 } else {
+                    isSaving = false
                     miniVisualReady = true
                 }
                 // Wait a single frame for BasicTextField to attach, then immediately focus & show IME
@@ -474,12 +549,12 @@ fun AddTaskComposerOverlay(
                 }
             }
             ComposerStage.FULL -> {
+                isSaving = false
                 miniVisualReady = true
                 focusManager.clearFocus()
                 keyboardController?.hide()
             }
         }
-        previousStage = stage
     }
 
     LaunchedEffect(stage, imeBottomPx) {
@@ -565,7 +640,7 @@ fun AddTaskComposerOverlay(
     val effectivePriority = parsedInput?.priority ?: selectedPriority
 
     val activeAutocompleteTrigger = remember(titleFieldValue, nlpEnabled, stage, areas, projects) {
-        if (stage == ComposerStage.FAB || !nlpEnabled) {
+        if (stage == ComposerStage.FAB || (!nlpEnabled && stage != ComposerStage.FULL)) {
             null
         } else {
             ComposerTokenAutocomplete.detectActiveTrigger(
@@ -597,6 +672,54 @@ fun AddTaskComposerOverlay(
 
     fun onPickAutocompleteSuggestion(suggestion: AutocompleteSuggestion) {
         val trigger = activeAutocompleteTrigger ?: return
+        if (!nlpEnabled) {
+            // In manual Full Details mode, apply the picked Area/Project/Tag directly to draft fields
+            // and strip the @query / #query token cleanly from the title text.
+            when (suggestion) {
+                is AutocompleteSuggestion.ProjectItem -> {
+                    selectedProjectId = suggestion.project.id
+                    selectedAreaId = suggestion.project.areaId
+                    selectedHeadingId = null
+                    if (selectedBucket == ScheduleBucket.INBOX) {
+                        selectedBucket = ScheduleBucket.ANYTIME
+                    }
+                }
+                is AutocompleteSuggestion.AreaItem -> {
+                    selectedAreaId = suggestion.area.id
+                    selectedProjectId = null
+                    selectedHeadingId = null
+                    if (selectedBucket == ScheduleBucket.INBOX) {
+                        selectedBucket = ScheduleBucket.ANYTIME
+                    }
+                }
+                is AutocompleteSuggestion.ExistingTag -> {
+                    val normalized = Tag.normalizeName(suggestion.tag.name)
+                    if (normalized.isNotEmpty()) {
+                        draftTagNames = (draftTagNames + normalized).distinct()
+                    }
+                }
+                is AutocompleteSuggestion.CreateTag -> {
+                    val normalized = Tag.normalizeName(suggestion.normalizedName)
+                    if (normalized.isNotEmpty()) {
+                        draftTagNames = (draftTagNames + normalized).distinct()
+                    }
+                }
+            }
+            val currentText = titleFieldValue.text
+            val prefix = currentText.substring(0, trigger.startIndex.coerceIn(0, currentText.length))
+            val suffix = currentText.substring(trigger.endIndex.coerceIn(0, currentText.length))
+            val cleanPrefix = prefix.trimEnd()
+            val cleanSuffix = suffix.trimStart()
+            val joined = when {
+                cleanPrefix.isEmpty() -> cleanSuffix
+                cleanSuffix.isEmpty() -> cleanPrefix
+                else -> "$cleanPrefix $cleanSuffix"
+            }
+            val nextCursor = cleanPrefix.length.coerceIn(0, joined.length)
+            titleFieldValue = TextFieldValue(text = joined, selection = TextRange(nextCursor))
+            feedbackManager.performLightTickHaptic()
+            return
+        }
         val (updatedText, updatedCursor) = ComposerTokenAutocomplete.applySuggestion(
             text = titleFieldValue.text,
             trigger = trigger,
@@ -1639,7 +1762,9 @@ fun AddTaskComposerOverlay(
                                                 if (tagName !in draftTagNames) {
                                                     draftTagNames = draftTagNames + tagName
                                                 }
-                                            }
+                                            },
+                                            inputText = newTagInput,
+                                            onInputTextChange = { newTagInput = it }
                                         )
                                     }
                                 }
@@ -1741,6 +1866,17 @@ fun AddTaskComposerOverlay(
                                             Spacer(Modifier.height(10.dp))
                                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 draftReminders.forEachIndexed { idx, reminder ->
+                                                    val displayTriggerMillis = reminder.offsetMinutesBefore?.let { offset ->
+                                                        com.suhaas.taskmaster.data.repository.TaskRepository
+                                                            .computeOffsetReminderTriggerMillis(
+                                                                scheduledDateEpochDay = scheduledEpochDay,
+                                                                scheduledTimeMinutes = scheduledTimeMinutes,
+                                                                deadlineEpochDay = deadlineEpochDay,
+                                                                deadlineTimeMinutes = deadlineTimeMinutes,
+                                                                offsetMinutesBefore = offset,
+                                                                zoneId = ZoneId.systemDefault()
+                                                            )
+                                                    } ?: reminder.triggerAtMillis
                                                     Surface(
                                                         color = MaterialTheme.colorScheme.surface,
                                                         shape = RoundedCornerShape(12.dp),
@@ -1759,7 +1895,7 @@ fun AddTaskComposerOverlay(
                                                             )
                                                             Spacer(Modifier.width(8.dp))
                                                             Text(
-                                                                text = formatMillisDateTime(reminder.triggerAtMillis),
+                                                                text = formatMillisDateTime(displayTriggerMillis),
                                                                 style = MaterialTheme.typography.bodyMedium,
                                                                 color = MaterialTheme.colorScheme.onSurface,
                                                                 modifier = Modifier.weight(1f)

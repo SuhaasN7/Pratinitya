@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,14 +24,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +63,7 @@ import com.suhaas.taskmaster.domain.model.TaskStatus
 import com.suhaas.taskmaster.ui.components.ComposerPillChip
 import com.suhaas.taskmaster.ui.components.SwipeableTaskRow
 import com.suhaas.taskmaster.ui.icons.TaskMasterIcons
+import com.suhaas.taskmaster.ui.theme.LocalAppPreferences
 import com.suhaas.taskmaster.ui.theme.LocalIsEInkTheme
 import com.suhaas.taskmaster.ui.theme.PriorityHighColor
 import com.suhaas.taskmaster.ui.theme.Things3AnytimeTeal
@@ -152,11 +158,23 @@ fun SearchOverlay(
 
     val activeMatches = remember(matchingTasks) { matchingTasks.filter { it.status == TaskStatus.OPEN } }
     val completedMatches = remember(matchingTasks) { matchingTasks.filter { it.status != TaskStatus.OPEN } }
+    val appPrefs = LocalAppPreferences.current
+    val snackbarHostState = LocalSnackbarHostState.current
+    var pendingDeleteTask by remember { mutableStateOf<Task?>(null) }
+
+    fun requestDelete(task: Task) {
+        if (appPrefs.confirmBeforeDelete) {
+            pendingDeleteTask = task
+        } else {
+            onDeleteTask(task)
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -276,11 +294,11 @@ fun SearchOverlay(
             }
 
             if (tags.isNotEmpty()) {
-                FlowRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     tags.forEach { tag ->
@@ -475,6 +493,7 @@ fun SearchOverlay(
                         items(activeMatches, key = { "task_${it.id}" }) { task ->
                             SwipeableTaskRow(
                                 task = task,
+                                confirmBeforeDelete = appPrefs.confirmBeforeDelete,
                                 onTaskClick = {
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
@@ -486,7 +505,7 @@ fun SearchOverlay(
                                     closeSearch()
                                     onStartTaskFocus(task)
                                 },
-                                onDelete = { onDeleteTask(task) }
+                                onDelete = { requestDelete(task) }
                             )
                         }
                     }
@@ -504,6 +523,7 @@ fun SearchOverlay(
                         items(completedMatches, key = { "done_${it.id}" }) { task ->
                             SwipeableTaskRow(
                                 task = task,
+                                confirmBeforeDelete = appPrefs.confirmBeforeDelete,
                                 onTaskClick = {
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
@@ -515,12 +535,47 @@ fun SearchOverlay(
                                     closeSearch()
                                     onStartTaskFocus(task)
                                 },
-                                onDelete = { onDeleteTask(task) }
+                                onDelete = { requestDelete(task) }
                             )
                         }
                     }
                 }
             }
         }
+
+        if (snackbarHostState != null) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            )
+        }
+        }
+    }
+
+    pendingDeleteTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTask = null },
+            title = { Text("Delete To-Do?") },
+            text = { Text("Are you sure you want to delete \"${target.title}\"?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteTask = null
+                        onDeleteTask(target)
+                    }
+                ) {
+                    Text("Delete", color = PriorityHighColor)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTask = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

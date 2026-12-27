@@ -49,15 +49,17 @@ class DailyStatsWidget : GlanceAppWidget() {
         val ep = WidgetDataLoader.entryPoint(context)
         val repository = ep.taskRepository()
         val clock = ep.clockProvider()
-        val initialTasks = runCatching { repository.getTasks().first() }.getOrDefault(emptyList())
-        val initialSessions = runCatching { repository.getSessionsInRange(0L, Long.MAX_VALUE).first() }.getOrDefault(emptyList())
+        val tasksFlow = repository.getTasks()
+        val sessionsFlow = repository.getSessionsInRange(0L, Long.MAX_VALUE)
+        val initialTasks = runCatching { tasksFlow.first() }.getOrDefault(emptyList())
+        val initialSessions = runCatching { sessionsFlow.first() }.getOrDefault(emptyList())
 
         provideContent {
             val prefsState = currentState<Preferences>()
             val _refreshTick = prefsState[WidgetRefreshHelper.REFRESH_TS_KEY] ?: 0L
 
-            val liveTasks by repository.getTasks().collectAsState(initial = initialTasks)
-            val liveSessions by repository.getSessionsInRange(0L, Long.MAX_VALUE).collectAsState(initial = initialSessions)
+            val liveTasks by tasksFlow.collectAsState(initial = initialTasks)
+            val liveSessions by sessionsFlow.collectAsState(initial = initialSessions)
 
             val snapshot = WidgetDataLoader.buildDailyStatsWidgetSnapshot(
                 allTasks = liveTasks,

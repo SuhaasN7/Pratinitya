@@ -1,21 +1,19 @@
 package com.suhaas.taskmaster.ui.theme
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import com.suhaas.taskmaster.domain.model.AppPreferences
 import com.suhaas.taskmaster.domain.model.AppThemeMode
 
 val LocalIsEInkTheme = staticCompositionLocalOf { false }
-val LocalAppPreferences = staticCompositionLocalOf { AppPreferences() }
+val LocalAppPreferences = compositionLocalOf { AppPreferences() }
 
 private val LightColorScheme = lightColorScheme(
     primary = Things3Blue,
@@ -106,47 +104,14 @@ fun TaskMasterTheme(
         AppThemeMode.DARK -> DarkColorScheme
         AppThemeMode.E_INK -> EInkColorScheme
     }
-    // Skip slow color cross-fade on E-Ink to avoid panel ghosting
-    val colorScheme = if (isEInk) targetScheme else targetScheme.animated()
-
     CompositionLocalProvider(
         LocalIsEInkTheme provides isEInk,
         LocalAppPreferences provides preferences
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = targetScheme,
             typography = Typography,
             content = content
         )
     }
-}
-
-@Composable
-private fun ColorScheme.animated(): ColorScheme {
-    val spec = TaskMasterMotion.emphasizedTween<Color>(TaskMasterMotion.DurationMedium)
-    val primary by animateColorAsState(primary, spec, label = "themePrimary")
-    val onPrimary by animateColorAsState(onPrimary, spec, label = "themeOnPrimary")
-    val secondary by animateColorAsState(secondary, spec, label = "themeSecondary")
-    val background by animateColorAsState(background, spec, label = "themeBackground")
-    val onBackground by animateColorAsState(onBackground, spec, label = "themeOnBackground")
-    val surface by animateColorAsState(surface, spec, label = "themeSurface")
-    val onSurface by animateColorAsState(onSurface, spec, label = "themeOnSurface")
-    val surfaceVariant by animateColorAsState(surfaceVariant, spec, label = "themeSurfaceVariant")
-    val onSurfaceVariant by animateColorAsState(onSurfaceVariant, spec, label = "themeOnSurfaceVariant")
-    val outline by animateColorAsState(outline, spec, label = "themeOutline")
-    val outlineVariant by animateColorAsState(outlineVariant, spec, label = "themeOutlineVariant")
-
-    return copy(
-        primary = primary,
-        onPrimary = onPrimary,
-        secondary = secondary,
-        background = background,
-        onBackground = onBackground,
-        surface = surface,
-        onSurface = onSurface,
-        surfaceVariant = surfaceVariant,
-        onSurfaceVariant = onSurfaceVariant,
-        outline = outline,
-        outlineVariant = outlineVariant
-    )
 }

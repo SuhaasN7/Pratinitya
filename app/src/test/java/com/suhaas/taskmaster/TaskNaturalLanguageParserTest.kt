@@ -320,4 +320,48 @@ class TaskNaturalLanguageParserTest {
         assertEquals(ScheduleBucket.SCHEDULED, tokenOnly.scheduleBucket)
         assertEquals(fixedToday.plusDays(1).toEpochDay(), tokenOnly.scheduledDateEpochDay)
     }
+
+    @Test
+    fun handlesHugeRelativeNumbersWithoutCrashing() {
+        val hugeDays = TaskNaturalLanguageParser.parse("Test in 999999999999 days", today = fixedToday)
+        assertNull(hugeDays.scheduledDateEpochDay)
+        assertEquals("Test in 999999999999 days", hugeDays.cleanTitle)
+
+        val hugeDeadline = TaskNaturalLanguageParser.parse("Ship due in 999999999999 weeks", today = fixedToday)
+        assertNull(hugeDeadline.deadlineEpochDay)
+        assertEquals("Ship due in 999999999999 weeks", hugeDeadline.cleanTitle)
+
+        val hugeMonths = TaskNaturalLanguageParser.parse("Plan in 999999999999 months", today = fixedToday)
+        assertNull(hugeMonths.scheduledDateEpochDay)
+
+        val hugeReminder = TaskNaturalLanguageParser.parse("Call remind me 999999999 hours before", today = fixedToday)
+        assertNull(hugeReminder.reminderOffsetMinutesBefore)
+
+        val hugeReminderIn = TaskNaturalLanguageParser.parse("Check remind in 999999999 minutes", today = fixedToday)
+        assertNull(hugeReminderIn.reminderRelativeFromNowMinutes)
+    }
+
+    @Test
+    fun doesNotStealHashOrAtP1AndParsesOxfordCommaAndDueOn() {
+        val hashAndAt = TaskNaturalLanguageParser.parse(
+            "Review #p1 @p1",
+            today = fixedToday,
+            areas = listOf(Area(id = 9L, title = "p1"))
+        )
+        assertNull(hashAndAt.priority)
+        assertEquals(listOf("p1"), hashAndAt.tagNames)
+        assertEquals(9L, hashAndAt.areaId)
+        assertEquals("Review", hashAndAt.cleanTitle)
+
+        val oxford = TaskNaturalLanguageParser.parse("Gym every mon, wed, and fri", today = fixedToday)
+        assertEquals("Gym", oxford.cleanTitle)
+        assertEquals(
+            setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+            oxford.recurrenceRule?.daysOfWeek
+        )
+
+        val dueOn = TaskNaturalLanguageParser.parse("Submit report due on friday", today = fixedToday)
+        assertEquals("Submit report", dueOn.cleanTitle)
+        assertEquals(LocalDate.of(2026, 12, 25).toEpochDay(), dueOn.deadlineEpochDay)
+    }
 }

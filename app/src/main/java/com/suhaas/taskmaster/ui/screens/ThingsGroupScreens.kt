@@ -72,6 +72,7 @@ fun SomedayScreen(
     val tasks by viewModel.somedayTasks.collectAsStateWithLifecycle()
     val areas by viewModel.areas.collectAsStateWithLifecycle()
     val projects by viewModel.activeProjects.collectAsStateWithLifecycle()
+    val tags by viewModel.tags.collectAsStateWithLifecycle()
 
     TaskListScreen(
         title = "Someday",
@@ -80,6 +81,7 @@ fun SomedayScreen(
         tasks = tasks,
         areas = areas,
         projects = projects,
+        tags = tags,
         headingsProvider = viewModel::headingsForProject,
         onCreateArea = { title, cb -> viewModel.addArea(title, onCreated = cb) },
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
@@ -125,7 +127,6 @@ fun LogbookScreen(
         projects = activeProjects,
         allowAdd = false,
         showListWhenEmpty = true,
-        onBulkMoveToToday = viewModel::bulkMoveToToday,
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,
@@ -186,6 +187,7 @@ fun AreaScreen(
 ) {
     val areas by viewModel.areas.collectAsStateWithLifecycle()
     val projects by viewModel.activeProjects.collectAsStateWithLifecycle()
+    val tags by viewModel.tags.collectAsStateWithLifecycle()
     val allTasks by viewModel.tasks.collectAsStateWithLifecycle()
 
     val area = areas.find { it.id == areaId }
@@ -208,6 +210,7 @@ fun AreaScreen(
         tasks = directTasks,
         areas = areas,
         projects = projects,
+        tags = tags,
         headingsProvider = viewModel::headingsForProject,
         onCreateArea = { title, cb -> viewModel.addArea(title, onCreated = cb) },
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
@@ -216,8 +219,9 @@ fun AreaScreen(
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,
+        allowAdd = area != null,
         defaultBucket = ScheduleBucket.ANYTIME,
-        defaultAreaId = areaId,
+        defaultAreaId = area?.id,
         showBelongsToBadge = false,
         showListWhenEmpty = areaProjects.isNotEmpty(),
         onMenuClick = onMenuClick,
@@ -280,7 +284,10 @@ fun AreaScreen(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
-                    TextButton(onClick = { showCreateProjectDialog = true }) {
+                    TextButton(
+                        onClick = { showCreateProjectDialog = true },
+                        enabled = area != null
+                    ) {
                         Icon(TaskMasterIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("New Project")
@@ -391,16 +398,17 @@ fun AreaScreen(
             }
         },
         onAddTask = { draft ->
+            val currentArea = area ?: return@TaskListScreen
             viewModel.addTaskDraft(
                 draft.copy(
                     scheduleBucket = if (draft.scheduleBucket == ScheduleBucket.INBOX) ScheduleBucket.ANYTIME else draft.scheduleBucket,
-                    areaId = draft.areaId ?: areaId
+                    areaId = draft.areaId ?: currentArea.id
                 )
             )
         }
     )
 
-    if (showCreateProjectDialog) {
+    if (showCreateProjectDialog && area != null) {
         AreaProjectEditorDialog(
             dialogTitle = "New Project",
             fieldLabel = "Project title",
@@ -468,6 +476,7 @@ fun ProjectScreen(
     val areas by viewModel.areas.collectAsStateWithLifecycle()
     val allProjects by viewModel.projects.collectAsStateWithLifecycle()
     val activeProjects by viewModel.activeProjects.collectAsStateWithLifecycle()
+    val tags by viewModel.tags.collectAsStateWithLifecycle()
     val allTasks by viewModel.tasks.collectAsStateWithLifecycle()
     val headings by viewModel.headingsForProject(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -523,6 +532,7 @@ fun ProjectScreen(
         tasks = projectTasks,
         areas = areas,
         projects = activeProjects,
+        tags = tags,
         headingsProvider = viewModel::headingsForProject,
         onCreateArea = { title, cb -> viewModel.addArea(title, onCreated = cb) },
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
@@ -531,10 +541,10 @@ fun ProjectScreen(
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,
-        allowAdd = !isProjectCompleted,
+        allowAdd = project != null && !isProjectCompleted,
         defaultBucket = ScheduleBucket.ANYTIME,
         defaultAreaId = project?.areaId,
-        defaultProjectId = projectId,
+        defaultProjectId = project?.id,
         showBelongsToBadge = false,
         showListWhenEmpty = headings.isNotEmpty(),
         onMenuClick = onMenuClick,
@@ -715,17 +725,18 @@ fun ProjectScreen(
             }
         },
         onAddTask = { draft ->
+            val currentProject = project ?: return@TaskListScreen
             viewModel.addTaskDraft(
                 draft.copy(
                     scheduleBucket = if (draft.scheduleBucket == ScheduleBucket.INBOX) ScheduleBucket.ANYTIME else draft.scheduleBucket,
-                    areaId = draft.areaId ?: project?.areaId,
-                    projectId = draft.projectId ?: projectId
+                    areaId = draft.areaId ?: currentProject.areaId,
+                    projectId = draft.projectId ?: currentProject.id
                 )
             )
         }
     )
 
-    if (showCreateHeadingDialog) {
+    if (showCreateHeadingDialog && project != null) {
         CreateNamedEntityDialog(
             dialogTitle = "New Heading",
             fieldLabel = "Heading title",

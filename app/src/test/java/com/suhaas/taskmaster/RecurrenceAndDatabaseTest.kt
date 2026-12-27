@@ -4,10 +4,13 @@ import com.suhaas.taskmaster.data.local.DatabaseTransactionRunner
 import com.suhaas.taskmaster.data.local.converter.TaskMasterConverters
 import com.suhaas.taskmaster.data.local.entity.AreaEntity
 import com.suhaas.taskmaster.data.local.entity.ProjectEntity
+import com.suhaas.taskmaster.data.local.entity.TaskEntity
+import com.suhaas.taskmaster.domain.model.Area
 import com.suhaas.taskmaster.domain.model.Attachment
 import com.suhaas.taskmaster.domain.model.AttachmentType
 import com.suhaas.taskmaster.domain.model.PomodoroPhase
 import com.suhaas.taskmaster.domain.model.Priority
+import com.suhaas.taskmaster.domain.model.Project
 import com.suhaas.taskmaster.domain.model.RecurrenceFrequency
 import com.suhaas.taskmaster.domain.model.RecurrenceMode
 import com.suhaas.taskmaster.domain.model.RecurrenceRule
@@ -310,5 +313,237 @@ class RecurrenceAndDatabaseTest {
         } finally {
             TimeZone.setDefault(originalZone)
         }
+    }
+
+    @Test
+    fun monthlyAndYearlyRecurrence_preservesOriginalAnchorDayAcrossShortMonths() = runBlocking {
+        val taskDao = FakeTaskDao()
+        val repository = createTestRepository(taskDao = taskDao)
+        val jan31 = LocalDate.of(2026, 1, 31)
+        val id = repository.addTask(
+            title = "Pay rent",
+            scheduledDateEpochDay = jan31.toEpochDay(),
+            recurrenceRule = RecurrenceRule(
+                mode = RecurrenceMode.FIXED_SCHEDULE,
+                frequency = RecurrenceFrequency.MONTHLY,
+                interval = 1
+            )
+        )
+
+        // Jan 31 -> Feb 28 (anchor day 31 saved)
+        val first = repository.getTasks().first().first { it.id == id }
+        val r1 = repository.toggleComplete(first, completionDate = jan31, zoneId = java.time.ZoneOffset.UTC)
+        val second = repository.getTasks().first().first { it.id == r1.nextTaskId }
+        assertEquals(LocalDate.of(2026, 2, 28).toEpochDay(), second.scheduledDateEpochDay)
+        assertEquals(31, second.recurrenceRule.dayOfMonth)
+
+        // Feb 28 -> Mar 31 (no drift!)
+        val r2 = repository.toggleComplete(second, completionDate = LocalDate.of(2026, 2, 28), zoneId = java.time.ZoneOffset.UTC)
+        val third = repository.getTasks().first().first { it.id == r2.nextTaskId }
+        assertEquals(LocalDate.of(2026, 3, 31).toEpochDay(), third.scheduledDateEpochDay)
+
+        // Yearly Feb 29 leap year anchor -> Feb 28 -> Feb 29 next leap year
+        val leapRule = RecurrenceRule(
+            mode = RecurrenceMode.FIXED_SCHEDULE,
+            frequency = RecurrenceFrequency.YEARLY,
+            interval = 1,
+            dayOfMonth = 29
+        )
+        val next2025 = RecurrenceCalculator.nextOccurrenceDate(leapRule, LocalDate.of(2024, 2, 29), LocalDate.of(2024, 2, 29))
+        assertEquals(LocalDate.of(2025, 2, 28), next2025)
+        val next2028 = RecurrenceCalculator.nextOccurrenceDate(leapRule, LocalDate.of(2027, 2, 28), LocalDate.of(2027, 2, 28))
+        assertEquals(LocalDate.of(2028, 2, 29), next2028)
+    }
+
+    @Test
+    fun recurringCompletion_copiesTagsAndShiftsRemindersOntoNextOccurrence() = runBlocking {
+        val zone = java.time.ZoneOffset.UTC
+        val day1 = LocalDate.of(2026, 12, 20)
+        val day1Trigger = day1.atTime(20, 0).atZone(zone).toInstant().toEpochMilli()
+        val taskDao = FakeTaskDao()
+        val reminderDao = FakeReminderDao()
+        val copiedCrossRefs = mutableListOf<com.suhaas.taskmaster.data.local.entity.TaskTagCrossRef>()
+        val tagDao = object : com.suhaas.taskmaster.data.local.dao.TagDao by com.suhaas.taskmaster.data.local.dao.NoOpTagDao {
+            override suspend fun getTagIdsForTask(taskId: Long): List<Long> =
+                copiedCrossRefs.filter { it.taskId == taskId }.map { it.tagId }
+            override suspend fun insertTaskTagCrossRef(crossRef: com.suhaas.taskmaster.data.local.entity.TaskTagCrossRef) {
+                copiedCrossRefs.add(crossRef)
+            }
+        }
+        val repository = createTestRepository(taskDao = taskDao, reminderDao = reminderDao, tagDao = tagDao)
+
+        val taskId = repository.addTask(
+            title = "Prepare oats",
+            scheduledDateEpochDay = day1.toEpochDay(),
+            scheduledTimeMinutes = 20 * 60,
+            recurrenceRule = RecurrenceRule(
+                mode = RecurrenceMode.FIXED_SCHEDULE,
+                frequency = RecurrenceFrequency.DAILY,
+                interval = 1
+            )
+        )
+        copiedCrossRefs.add(com.suhaas.taskmaster.data.local.entity.TaskTagCrossRef(taskId = taskId, tagId = 7L))
+        repository.addReminder(
+            Reminder(
+                taskId = taskId,
+                triggerAtMillis = day1Trigger,
+                offsetMinutesBefore = 0
+            )
+        )
+
+        val task = repository.getTasks().first().first { it.id == taskId }
+        val result = repository.toggleComplete(task, completionDate = day1, zoneId = zone)
+
+        assertNotNull(result.nextTaskId)
+        val nextTaskId = result.nextTaskId!!
+        assertEquals(listOf(7L), tagDao.getTagIdsForTask(nextTaskId))
+        assertEquals(1, result.createdReminders.size)
+        val expectedDay2Trigger = day1.plusDays(1).atTime(20, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expectedDay2Trigger, result.createdReminders.single().triggerAtMillis)
+        assertEquals(0, result.createdReminders.single().offsetMinutesBefore)
+    }
+
+    @Test
+    fun syncReminders_recomputesOnRescheduleDisablesOnSomedayAndHandlesTimezoneAndDue() = runBlocking {
+        val utc = java.time.ZoneOffset.UTC
+        val day1 = LocalDate.of(2026, 12, 27)
+        val nowMillis = day1.atTime(10, 0).atZone(utc).toInstant().toEpochMilli()
+        val taskDao = FakeTaskDao()
+        val reminderDao = FakeReminderDao()
+        val repository = createTestRepository(taskDao = taskDao, reminderDao = reminderDao)
+
+        val taskId = repository.addTask(
+            title = "Call Mom",
+            scheduledDateEpochDay = day1.toEpochDay(),
+            scheduledTimeMinutes = 14 * 60
+        )
+        val remId = repository.addReminder(
+            Reminder(
+                taskId = taskId,
+                triggerAtMillis = day1.atTime(14, 0).atZone(utc).toInstant().toEpochMilli(),
+                offsetMinutesBefore = 0
+            )
+        )
+
+        // Reschedule to 16:00 -> offset reminder shifts to 16:00
+        val movedTask = repository.getTasks().first().single().copy(scheduledTimeMinutes = 16 * 60)
+        repository.updateTask(movedTask)
+        val rescheduled = repository.syncRemindersForUpdatedTask(movedTask, utc, nowMillis)
+        assertEquals(1, rescheduled.remindersToSchedule.size)
+        assertEquals(
+            day1.atTime(16, 0).atZone(utc).toInstant().toEpochMilli(),
+            rescheduled.remindersToSchedule.single().triggerAtMillis
+        )
+
+        // Timezone shift (+05:30) recomputes wall-clock 16:00 in new zone
+        val ist = java.time.ZoneId.of("Asia/Kolkata")
+        repository.recomputeOffsetRemindersForTimezone(ist, nowMillis)
+        assertEquals(
+            day1.atTime(16, 0).atZone(ist).toInstant().toEpochMilli(),
+            reminderDao.getReminderById(remId)?.triggerAtMillis
+        )
+
+        // Due reminder catch-up returns open task's missed reminder
+        val afterDue = day1.atTime(17, 0).atZone(ist).toInstant().toEpochMilli()
+        val due = repository.getDueRemindersWithTasks(afterDue)
+        assertEquals(1, due.size)
+        assertEquals(remId, due.single().first.id)
+
+        // Move to Someday -> disables reminder and cancels alarm
+        val somedayTask = movedTask.copy(
+            scheduleBucket = ScheduleBucket.SOMEDAY,
+            scheduledDateEpochDay = null,
+            scheduledTimeMinutes = null
+        )
+        repository.updateTask(somedayTask)
+        val somedaySync = repository.syncRemindersForUpdatedTask(somedayTask, ist, nowMillis)
+        assertTrue(somedaySync.remindersToSchedule.isEmpty())
+        assertEquals(listOf(remId), somedaySync.reminderIdsToCancel)
+        assertEquals(false, reminderDao.getReminderById(remId)?.isEnabled)
+    }
+
+    @Test
+    fun completePomodoroSessionIfRunning_isAtomicAndSingleWinner() = runBlocking {
+        val timeSessionDao = FakeTimeSessionDao()
+        val repository = createTestRepository(timeSessionDao = timeSessionDao)
+        val sessionId = repository.startTimeSession(
+            taskId = null,
+            mode = TimeTrackingMode.POMODORO,
+            phase = PomodoroPhase.FOCUS,
+            targetDurationSeconds = 1500,
+            startedAtMillis = 1_000L
+        )
+
+        val firstWinner = repository.completePomodoroSessionIfRunning(sessionId, completedAtMillis = 1_501_000L)
+        val secondCaller = repository.completePomodoroSessionIfRunning(sessionId, completedAtMillis = 1_501_500L)
+
+        assertNotNull(firstWinner)
+        assertEquals(TimeSessionStatus.COMPLETED, firstWinner?.status)
+        assertEquals(1500, firstWinner?.elapsedSeconds)
+        assertNull(secondCaller)
+    }
+
+    @Test
+    fun deleteAreaAndProject_movesUndatedAnytimeTasksToInboxAndBulkMoveShiftsMultiDay() = runBlocking {
+        val areaDao = FakeAreaDao(listOf(AreaEntity(id = 1L, title = "Temp Area")))
+        val projectDao = FakeProjectDao(listOf(ProjectEntity(id = 2L, title = "Temp Project", areaId = null)))
+        val taskDao = FakeTaskDao(
+            listOf(
+                TaskEntity(id = 10L, title = "Area undated", areaId = 1L, projectId = null, scheduleBucket = ScheduleBucket.ANYTIME),
+                TaskEntity(id = 11L, title = "Project undated", areaId = null, projectId = 2L, scheduleBucket = ScheduleBucket.ANYTIME),
+                TaskEntity(
+                    id = 12L,
+                    title = "Multi-day",
+                    scheduleBucket = ScheduleBucket.SCHEDULED,
+                    scheduledDateEpochDay = 100L,
+                    endDateEpochDay = 103L
+                )
+            )
+        )
+        val repository = createTestRepository(taskDao = taskDao, areaDao = areaDao, projectDao = projectDao)
+
+        repository.deleteArea(Area(id = 1L, title = "Temp Area"))
+        assertEquals(ScheduleBucket.INBOX, taskDao.getTaskById(10L)?.scheduleBucket)
+
+        repository.deleteProject(Project(id = 2L, title = "Temp Project"))
+        assertEquals(ScheduleBucket.INBOX, taskDao.getTaskById(11L)?.scheduleBucket)
+
+        val multiDay = repository.getTasks().first().first { it.id == 12L }
+        repository.bulkMoveToToday(listOf(multiDay), todayEpochDay = 200L)
+        val shifted = taskDao.getTaskById(12L)
+        assertEquals(200L, shifted?.scheduledDateEpochDay)
+        assertEquals(203L, shifted?.endDateEpochDay)
+    }
+
+    @Test
+    fun recurringCompletion_stillSpawnsNextOccurrenceWhenOlderOccurrenceWasReopened() = runBlocking {
+        val zone = java.time.ZoneOffset.UTC
+        val day1 = LocalDate.of(2026, 12, 20)
+        val day2 = day1.plusDays(1)
+        val taskDao = FakeTaskDao()
+        val repository = createTestRepository(taskDao = taskDao)
+
+        val day1Id = repository.addTask(
+            title = "Daily journal",
+            scheduledDateEpochDay = day1.toEpochDay(),
+            recurrenceRule = RecurrenceRule(
+                mode = RecurrenceMode.FIXED_SCHEDULE,
+                frequency = RecurrenceFrequency.DAILY,
+                interval = 1
+            )
+        )
+        val day1Task = repository.getTasks().first().first { it.id == day1Id }
+        val r1 = repository.toggleComplete(day1Task, completionDate = day1, zoneId = zone)
+        assertNotNull(r1.nextTaskId)
+
+        // User accidentally reopens Day 1, then completes Day 2 -> Day 3 MUST still be spawned!
+        val completedDay1 = repository.getTasks().first().first { it.id == day1Id }
+        repository.toggleComplete(completedDay1, completionDate = day2, zoneId = zone)
+
+        val day2Task = repository.getTasks().first().first { it.id == r1.nextTaskId }
+        val r2 = repository.toggleComplete(day2Task, completionDate = day2, zoneId = zone)
+        assertNotNull(r2.nextTaskId)
+        val day3Task = repository.getTasks().first().first { it.id == r2.nextTaskId }
+        assertEquals(day2.plusDays(1).toEpochDay(), day3Task.scheduledDateEpochDay)
     }
 }
