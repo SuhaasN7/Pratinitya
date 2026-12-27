@@ -438,7 +438,7 @@ fun SettingsScreen(
                         icon = TaskMasterIcons.Star,
                         iconTint = themedAccent(Things3TodayYellow),
                         title = "Default Start Screen",
-                        subtitle = "Screen shown when opening TaskMaster"
+                        subtitle = "Screen shown when opening Pratinitya"
                     ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -534,7 +534,7 @@ fun SettingsScreen(
                         title = "Export Backup (.json)",
                         subtitle = "Save all tasks, areas, projects & settings offline",
                         onClick = {
-                            val fileName = "taskmaster-backup-${LocalDate.now()}.json"
+                            val fileName = "pratinitya-backup-${LocalDate.now()}.json"
                             exportLauncher.launch(fileName)
                         }
                     )
@@ -545,7 +545,7 @@ fun SettingsScreen(
                         icon = TaskMasterIcons.Download,
                         iconTint = themedAccent(Things3SomedayAmber),
                         title = "Restore Backup (.json)",
-                        subtitle = "Import a saved TaskMaster backup file",
+                        subtitle = "Import a saved Pratinitya backup file",
                         onClick = {
                             restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         }
@@ -565,7 +565,7 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "TaskMaster · 100% Offline · Data stays on your device",
+                    text = "Pratinitya · 100% Offline · Data stays on your device",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.align(Alignment.CenterHorizontally)

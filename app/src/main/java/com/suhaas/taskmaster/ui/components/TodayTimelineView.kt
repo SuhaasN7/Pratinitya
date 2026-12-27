@@ -549,13 +549,11 @@ private fun UnscheduledDayTray(
     val openCount = remember(tasks) { tasks.count { !it.isCompleted } }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Surface(
+            onClick = onToggleExpanded,
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(14.dp),
-            shadowElevation = if (LocalIsEInkTheme.current) 0.dp else 1.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onToggleExpanded)
+            shadowElevation = if (LocalIsEInkTheme.current) 0.dp else 1.5.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -605,13 +603,11 @@ private fun UnscheduledDayTray(
                     val accent = task.resolveTimelineAccentColor()
                     var showPriorityMenu by remember(task.id) { mutableStateOf(false) }
                     Surface(
+                        onClick = { onTaskClick(task) },
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(14.dp),
-                        shadowElevation = if (LocalIsEInkTheme.current) 0.dp else 1.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onTaskClick(task) }
+                        shadowElevation = if (LocalIsEInkTheme.current) 0.dp else 1.5.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1075,6 +1071,7 @@ private fun TimelineTaskCard(
     )
 
     Surface(
+        onClick = onTaskClick,
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
         shadowElevation = if (isEInk) 0.dp else 1.5.dp,
@@ -1086,8 +1083,6 @@ private fun TimelineTaskCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = cardAlpha }
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onTaskClick)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)

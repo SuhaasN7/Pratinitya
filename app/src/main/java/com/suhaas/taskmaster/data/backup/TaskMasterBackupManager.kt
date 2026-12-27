@@ -75,7 +75,7 @@ class TaskMasterBackupManager @Inject constructor(
         val prefs = preferencesRepository.preferences.value
 
         val root = JSONObject().apply {
-            put("app", "TaskMaster")
+            put("app", "Pratinitya")
             put("backupVersion", BACKUP_VERSION)
             put("exportedAtMillis", System.currentTimeMillis())
             put("preferences", prefs.toJson())
@@ -104,8 +104,8 @@ class TaskMasterBackupManager @Inject constructor(
     suspend fun restoreFromJson(jsonText: String): BackupSummary = withContext(Dispatchers.IO) {
         val root = JSONObject(jsonText)
         val appTag = root.optString("app", "")
-        if (appTag != "TaskMaster" && !root.has("tasks")) {
-            throw IllegalArgumentException("Not a valid TaskMaster backup file")
+        if (appTag != "Pratinitya" && appTag != "TaskMaster" && !root.has("tasks")) {
+            throw IllegalArgumentException("Not a valid Pratinitya backup file")
         }
 
         val areas = root.optJSONArray("areas").toList { it.toAreaEntity() }
