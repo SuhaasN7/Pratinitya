@@ -197,8 +197,12 @@ class TaskMasterBackupManager @Inject constructor(
         }
 
         restoredPrefs?.let {
+            val currentPrefs = preferencesRepository.preferences.value
             preferencesRepository.saveAll(
-                it.copy(hasSeenTutorial = preferencesRepository.preferences.value.hasSeenTutorial)
+                it.copy(
+                    hasSeenTutorial = currentPrefs.hasSeenTutorial,
+                    hasSeenFocusTimerGuide = currentPrefs.hasSeenFocusTimerGuide
+                )
             )
         }
         widgetUpdater.refreshAllWidgets()

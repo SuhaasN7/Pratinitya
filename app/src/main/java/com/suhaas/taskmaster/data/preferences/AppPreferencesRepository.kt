@@ -61,7 +61,8 @@ class AppPreferencesRepository @Inject constructor(
                 ?.let { runCatching { CompletionSoundStyle.valueOf(it) }.getOrNull() }
                 ?: CompletionSoundStyle.BUBBLE_POP,
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS_ENABLED, true),
-            hasSeenTutorial = prefs.getBoolean(KEY_HAS_SEEN_TUTORIAL, false)
+            hasSeenTutorial = prefs.getBoolean(KEY_HAS_SEEN_TUTORIAL, false),
+            hasSeenFocusTimerGuide = prefs.getBoolean(KEY_HAS_SEEN_FOCUS_TIMER_GUIDE, false)
         )
     }
 
@@ -86,6 +87,7 @@ class AppPreferencesRepository @Inject constructor(
             .putString(KEY_COMPLETION_SOUND, next.completionSoundStyle.name)
             .putBoolean(KEY_HAPTICS_ENABLED, next.hapticsEnabled)
             .putBoolean(KEY_HAS_SEEN_TUTORIAL, next.hasSeenTutorial)
+            .putBoolean(KEY_HAS_SEEN_FOCUS_TIMER_GUIDE, next.hasSeenFocusTimerGuide)
             .apply()
         syncGlobalTimeFormat(next.timeFormat)
         _preferences.value = next
@@ -93,6 +95,10 @@ class AppPreferencesRepository @Inject constructor(
 
     fun markTutorialSeen() {
         update { it.copy(hasSeenTutorial = true) }
+    }
+
+    fun markFocusTimerGuideSeen() {
+        update { it.copy(hasSeenFocusTimerGuide = true) }
     }
 
     fun setLastCustomPomodoroMinutes(minutes: Int) {
@@ -139,5 +145,6 @@ class AppPreferencesRepository @Inject constructor(
         private const val KEY_COMPLETION_SOUND = "completion_sound_style"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_HAS_SEEN_TUTORIAL = "has_seen_tutorial"
+        private const val KEY_HAS_SEEN_FOCUS_TIMER_GUIDE = "has_seen_focus_timer_guide"
     }
 }

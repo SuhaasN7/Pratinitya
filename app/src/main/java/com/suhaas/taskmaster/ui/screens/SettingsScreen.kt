@@ -83,6 +83,7 @@ import java.time.LocalDate
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenTutorial: () -> Unit = {},
+    onOpenFeatureGuide: (FeatureGuideType) -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -552,14 +553,34 @@ fun SettingsScreen(
                     )
                 }
 
-                // Group 5: Help & Quick Tutorial
+                // Group 5: Help & Guides
                 GroupedDetailsCard {
                     SettingsActionRow(
                         icon = TaskMasterIcons.Sparkles,
                         iconTint = themedAccent(Things3Blue),
-                        title = "Quick Tutorial",
-                        subtitle = "Replay the walkthrough anytime",
+                        title = "Welcome Tour",
+                        subtitle = "Replay the guided walkthrough anytime",
                         onClick = onOpenTutorial
+                    )
+
+                    InsetRowDivider()
+
+                    SettingsActionRow(
+                        icon = TaskMasterIcons.Timer,
+                        iconTint = themedAccent(Things3PomodoroCoral),
+                        title = "Focus Timer Guide",
+                        subtitle = "How timed focus sessions work",
+                        onClick = { onOpenFeatureGuide(FeatureGuideType.FOCUS_TIMER) }
+                    )
+
+                    InsetRowDivider()
+
+                    SettingsActionRow(
+                        icon = TaskMasterIcons.Edit,
+                        iconTint = themedAccent(Things3SomedayAmber),
+                        title = "Quick Smart Typing",
+                        subtitle = "Optional date & time typing shortcuts",
+                        onClick = { onOpenFeatureGuide(FeatureGuideType.SMART_TYPING) }
                     )
                 }
 

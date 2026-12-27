@@ -43,7 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -80,6 +83,7 @@ fun TodayScreen(
     onStartTaskFocus: (Task, Int?) -> Unit,
     onOpenFocusTimer: () -> Unit,
     onTodayViewModeChange: (TodayViewMode) -> Unit = {},
+    onModeSwitchBoundsChanged: (Rect) -> Unit = {},
     externalQuickAddNonce: Long? = null,
     onConsumeExternalQuickAdd: () -> Unit = {},
     viewModel: TaskViewModel = hiltViewModel()
@@ -227,6 +231,9 @@ fun TodayScreen(
                         }
                         onTodayViewModeChange(next)
                     }
+                },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    onModeSwitchBoundsChanged(coords.boundsInRoot())
                 }
             )
         },
@@ -415,12 +422,13 @@ fun TodayScreen(
 @Composable
 private fun TodayModeSwitchPill(
     mode: TodayViewMode,
-    onSelect: (TodayViewMode) -> Unit
+    onSelect: (TodayViewMode) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
         shape = CircleShape,
-        modifier = Modifier.padding(end = 2.dp)
+        modifier = modifier.padding(end = 2.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

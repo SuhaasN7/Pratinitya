@@ -86,6 +86,7 @@ class PreferencesAndFormattingTest {
     @Test
     fun tutorialDefaultsToUnseenForFreshInstall() {
         assertFalse(AppPreferences().hasSeenTutorial)
+        assertFalse(AppPreferences().hasSeenFocusTimerGuide)
         assertEquals(30, AppPreferences().lastCustomPomodoroMinutes)
     }
 

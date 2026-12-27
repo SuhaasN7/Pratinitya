@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -66,10 +67,13 @@ import com.suhaas.taskmaster.ui.components.containerVerticalDragToReorder
 import com.suhaas.taskmaster.ui.components.containsPoint
 import com.suhaas.taskmaster.ui.components.pressScale
 import com.suhaas.taskmaster.ui.components.resolvedColor
-import com.suhaas.taskmaster.ui.screens.AppTutorialOverlay
 import com.suhaas.taskmaster.ui.screens.AreaScreen
 import com.suhaas.taskmaster.ui.screens.CreateNamedEntityDialog
+import com.suhaas.taskmaster.ui.screens.FeatureGuideBottomSheet
+import com.suhaas.taskmaster.ui.screens.FeatureGuideType
+import com.suhaas.taskmaster.ui.screens.GuidedTourStep
 import com.suhaas.taskmaster.ui.screens.InboxScreen
+import com.suhaas.taskmaster.ui.screens.LiveSpotlightTourOverlay
 import com.suhaas.taskmaster.ui.screens.LocalOpenSearch
 import com.suhaas.taskmaster.ui.screens.LocalSnackbarHostState
 import com.suhaas.taskmaster.ui.screens.LogbookScreen
@@ -83,6 +87,7 @@ import com.suhaas.taskmaster.ui.screens.TaskViewModel
 import com.suhaas.taskmaster.ui.screens.TodayScreen
 import com.suhaas.taskmaster.ui.screens.TrashScreen
 import com.suhaas.taskmaster.ui.screens.UpcomingScreen
+import com.suhaas.taskmaster.ui.screens.WelcomeSlidesOverlay
 import com.suhaas.taskmaster.ui.theme.LocalAppPreferences
 import com.suhaas.taskmaster.ui.theme.LocalIsEInkTheme
 import com.suhaas.taskmaster.ui.theme.PriorityHighColor
@@ -145,6 +150,7 @@ fun AppNavigation(
     widgetLaunchRequest: WidgetLaunchRequest? = null,
     onConsumeWidgetLaunchRequest: () -> Unit = {},
     onMarkTutorialSeen: () -> Unit = {},
+    onMarkFocusTimerGuideSeen: () -> Unit = {},
     onCustomPomodoroMinutesChange: (Int) -> Unit = {},
     onFocusTimerStyleChange: (FocusTimerStyle) -> Unit = {},
     onTodayViewModeChange: (TodayViewMode) -> Unit = {},
@@ -251,8 +257,44 @@ fun AppNavigation(
 
     val appPrefs = LocalAppPreferences.current
     val isEInk = LocalIsEInkTheme.current
-    var showTutorialOverlay by remember {
-        mutableStateOf(!appPrefs.hasSeenTutorial && widgetLaunchRequest == null)
+    val drawerScrollState = rememberScrollState()
+    var guidedTourStep by remember {
+        mutableStateOf<GuidedTourStep?>(
+            if (!appPrefs.hasSeenTutorial && widgetLaunchRequest == null) GuidedTourStep.WELCOME else null
+        )
+    }
+    var activeFeatureGuide by remember { mutableStateOf<FeatureGuideType?>(null) }
+    var pendingOpenTimerAfterGuide by remember { mutableStateOf(false) }
+    var todayModeSwitchBounds by remember { mutableStateOf<Rect?>(null) }
+    var drawerListsBounds by remember { mutableStateOf<Rect?>(null) }
+    var drawerAreasHeaderBounds by remember { mutableStateOf<Rect?>(null) }
+
+    LaunchedEffect(guidedTourStep) {
+        if (guidedTourStep == GuidedTourStep.MENU_LISTS || guidedTourStep == GuidedTourStep.MENU_AREAS_PROJECTS) {
+            drawerScrollState.animateScrollTo(0)
+        }
+    }
+
+    val openFocusTimerWithGuideCheck: (Long?, Int?) -> Unit = { taskId, suggestedMins ->
+        if (taskId != null || activeSession == null) {
+            timerTargetTaskId = taskId
+            timerSuggestedMinutes = suggestedMins
+        }
+        if (!appPrefs.hasSeenFocusTimerGuide && activeSession == null) {
+            onMarkFocusTimerGuideSeen()
+            pendingOpenTimerAfterGuide = true
+            activeFeatureGuide = FeatureGuideType.FOCUS_TIMER
+        } else {
+            showTimerSheet = true
+        }
+    }
+
+    val finishGuidedTour: () -> Unit = {
+        guidedTourStep = null
+        scope.launch { drawerState.close() }
+        if (!appPrefs.hasSeenTutorial) {
+            onMarkTutorialSeen()
+        }
     }
 
     LaunchedEffect(pomodoroCompletionPrompt, showTimerSheet) {
@@ -340,7 +382,9 @@ fun AppNavigation(
 
     LaunchedEffect(widgetLaunchRequest) {
         val req = widgetLaunchRequest ?: return@LaunchedEffect
-        showTutorialOverlay = false
+        guidedTourStep = null
+        activeFeatureGuide = null
+        pendingOpenTimerAfterGuide = false
         showSearchOverlay = false
         showSettingsOverlay = false
         showTimerSheet = false
@@ -380,40 +424,69 @@ fun AppNavigation(
             scaleY = detailRecedeScale
         },
         drawerState = drawerState,
-        gesturesEnabled = selectedTask == null && !showSearchOverlay && !showSettingsOverlay && draggedDrawerProject == null,
+        gesturesEnabled = selectedTask == null && !showSearchOverlay && !showSettingsOverlay && guidedTourStep == null && draggedDrawerProject == null,
         drawerContent = {
             ModalDrawerSheet {
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .verticalScroll(rememberScrollState(), enabled = draggedDrawerProject == null)
+                        .verticalScroll(drawerScrollState, enabled = draggedDrawerProject == null)
                         .padding(vertical = 16.dp)
                 ) {
-                    smartDestinations.forEach { destination ->
-                        val selected = currentRoute == destination.route
-                        val badgeCount = when (destination.route) {
-                            Routes.INBOX -> inboxTasks.size
-                            Routes.TODAY -> todayTasks.count { it.status == TaskStatus.OPEN } + eveningTasks.count { it.status == TaskStatus.OPEN }
-                            Routes.UPCOMING -> upcomingTasks.size
-                            Routes.SOMEDAY -> somedayTasks.size
-                            Routes.TRASH -> trashedTasks.size
-                            else -> 0
-                        }
-                        AnimatedDrawerItem(
-                            label = destination.label,
-                            icon = destination.icon,
-                            iconTint = if (isEInk) MaterialTheme.colorScheme.primary else destination.tint,
-                            selected = selected,
-                            badgeCount = badgeCount,
-                            onClick = {
-                                if (currentRoute != destination.route) {
-                                    navigateToTopLevel(destination.route)
-                                } else {
-                                    scope.launch { drawerState.close() }
-                                }
-                            }
-                        )
+                    val primaryDrawerDestinations = remember {
+                        smartDestinations.filter { it.route != Routes.TRASH }
                     }
+                    val trashDestination = remember {
+                        smartDestinations.first { it.route == Routes.TRASH }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                drawerListsBounds = coords.boundsInRoot()
+                            }
+                    ) {
+                        primaryDrawerDestinations.forEach { destination ->
+                            val selected = currentRoute == destination.route
+                            val badgeCount = when (destination.route) {
+                                Routes.INBOX -> inboxTasks.size
+                                Routes.TODAY -> todayTasks.count { it.status == TaskStatus.OPEN } + eveningTasks.count { it.status == TaskStatus.OPEN }
+                                Routes.UPCOMING -> upcomingTasks.size
+                                Routes.SOMEDAY -> somedayTasks.size
+                                else -> 0
+                            }
+                            AnimatedDrawerItem(
+                                label = destination.label,
+                                icon = destination.icon,
+                                iconTint = if (isEInk) MaterialTheme.colorScheme.primary else destination.tint,
+                                selected = selected,
+                                badgeCount = badgeCount,
+                                onClick = {
+                                    if (currentRoute != destination.route) {
+                                        navigateToTopLevel(destination.route)
+                                    } else {
+                                        scope.launch { drawerState.close() }
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    AnimatedDrawerItem(
+                        label = trashDestination.label,
+                        icon = trashDestination.icon,
+                        iconTint = if (isEInk) MaterialTheme.colorScheme.primary else trashDestination.tint,
+                        selected = currentRoute == trashDestination.route,
+                        badgeCount = trashedTasks.size,
+                        onClick = {
+                            if (currentRoute != trashDestination.route) {
+                                navigateToTopLevel(trashDestination.route)
+                            } else {
+                                scope.launch { drawerState.close() }
+                            }
+                        }
+                    )
 
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
 
@@ -425,7 +498,7 @@ fun AppNavigation(
                         badgeCount = 0,
                         onClick = {
                             scope.launch { drawerState.close() }
-                            showTimerSheet = true
+                            openFocusTimerWithGuideCheck(null, null)
                         }
                     )
 
@@ -436,6 +509,9 @@ fun AppNavigation(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                drawerAreasHeaderBounds = coords.boundsInRoot()
+                            }
                             .padding(horizontal = 20.dp, vertical = 4.dp)
                     ) {
                         Text(
@@ -788,21 +864,13 @@ fun AppNavigation(
                     val openMenu: () -> Unit = { scope.launch { drawerState.open() } }
                     val openTask: (Task) -> Unit = { task -> selectedTaskId = task.id }
                     val openTaskFocus: (Task) -> Unit = { task ->
-                        timerTargetTaskId = task.id
-                        timerSuggestedMinutes = null
-                        showTimerSheet = true
+                        openFocusTimerWithGuideCheck(task.id, null)
                     }
                     val openTaskFocusWithMinutes: (Task, Int?) -> Unit = { task, suggestedMins ->
-                        timerTargetTaskId = task.id
-                        timerSuggestedMinutes = suggestedMins
-                        showTimerSheet = true
+                        openFocusTimerWithGuideCheck(task.id, suggestedMins)
                     }
                     val openTimer: () -> Unit = {
-                        if (activeSession == null) {
-                            timerTargetTaskId = null
-                            timerSuggestedMinutes = null
-                        }
-                        showTimerSheet = true
+                        openFocusTimerWithGuideCheck(null, null)
                     }
 
                     composable(Routes.INBOX) {
@@ -815,6 +883,7 @@ fun AppNavigation(
                             onStartTaskFocus = openTaskFocusWithMinutes,
                             onOpenFocusTimer = openTimer,
                             onTodayViewModeChange = onTodayViewModeChange,
+                            onModeSwitchBoundsChanged = { todayModeSwitchBounds = it },
                             externalQuickAddNonce = quickAddTodayNonce,
                             onConsumeExternalQuickAdd = { quickAddTodayNonce = null },
                             viewModel = viewModel
@@ -926,8 +995,7 @@ fun AppNavigation(
                 onDeleteTask = viewModel::deleteTask,
                 onSetPriority = viewModel::setPriority,
                 onStartTaskFocus = { task ->
-                    timerTargetTaskId = task.id
-                    showTimerSheet = true
+                    openFocusTimerWithGuideCheck(task.id, null)
                 }
             )
         }
@@ -989,32 +1057,124 @@ fun AppNavigation(
         ) {
             SettingsScreen(
                 onBack = { showSettingsOverlay = false },
-                onOpenTutorial = { showTutorialOverlay = true }
+                onOpenTutorial = {
+                    showSettingsOverlay = false
+                    scope.launch { drawerState.close() }
+                    guidedTourStep = GuidedTourStep.WELCOME
+                },
+                onOpenFeatureGuide = { guide ->
+                    pendingOpenTimerAfterGuide = false
+                    activeFeatureGuide = guide
+                }
             )
         }
 
+        val isIntroSlideStep = guidedTourStep == GuidedTourStep.WELCOME || guidedTourStep == GuidedTourStep.DAILY_ACTIONS
+        var lastIntroStep by remember { mutableStateOf(GuidedTourStep.WELCOME) }
+        if (isIntroSlideStep && guidedTourStep != null) {
+            lastIntroStep = guidedTourStep!!
+        }
+
         AnimatedVisibility(
-            visible = showTutorialOverlay,
+            visible = isIntroSlideStep,
             enter = fadeIn(TaskMasterMotion.emphasizedTween(220)),
             exit = fadeOut(TaskMasterMotion.emphasizedTween(180)),
             modifier = Modifier.fillMaxSize()
         ) {
-            AppTutorialOverlay(
-                hasExistingTasks = allTasks.isNotEmpty(),
-                onAddStarterTasks = {
-                    viewModel.addStarterPracticeTasks()
-                    showSettingsOverlay = false
-                    navigateToRoute(Routes.INBOX)
-                },
-                onFinish = {
-                    showTutorialOverlay = false
-                    if (!appPrefs.hasSeenTutorial) {
-                        onMarkTutorialSeen()
+            WelcomeSlidesOverlay(
+                step = lastIntroStep,
+                onNext = {
+                    if (lastIntroStep == GuidedTourStep.WELCOME) {
+                        guidedTourStep = GuidedTourStep.DAILY_ACTIONS
+                    } else {
+                        navigateToTopLevel(Routes.TODAY)
+                        guidedTourStep = GuidedTourStep.TODAY_VIEWS
                     }
-                }
+                },
+                onBack = {
+                    guidedTourStep = GuidedTourStep.WELCOME
+                },
+                onSkip = finishGuidedTour
+            )
+        }
+
+        val isSpotlightStep = guidedTourStep == GuidedTourStep.TODAY_VIEWS ||
+            guidedTourStep == GuidedTourStep.MENU_LISTS ||
+            guidedTourStep == GuidedTourStep.MENU_AREAS_PROJECTS
+        var lastSpotlightStep by remember { mutableStateOf(GuidedTourStep.TODAY_VIEWS) }
+        if (isSpotlightStep && guidedTourStep != null) {
+            lastSpotlightStep = guidedTourStep!!
+        }
+
+        AnimatedVisibility(
+            visible = isSpotlightStep,
+            enter = fadeIn(TaskMasterMotion.emphasizedTween(220)),
+            exit = fadeOut(TaskMasterMotion.emphasizedTween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val activeTargetBounds = when (lastSpotlightStep) {
+                GuidedTourStep.TODAY_VIEWS -> todayModeSwitchBounds
+                GuidedTourStep.MENU_LISTS -> drawerListsBounds
+                GuidedTourStep.MENU_AREAS_PROJECTS -> drawerAreasHeaderBounds
+                else -> null
+            }
+            LiveSpotlightTourOverlay(
+                step = lastSpotlightStep,
+                targetBoundsInRoot = activeTargetBounds,
+                todayViewMode = appPrefs.todayViewMode,
+                onSelectTodayView = { targetMode ->
+                    if (targetMode != appPrefs.todayViewMode) {
+                        onTodayViewModeChange(targetMode)
+                    }
+                },
+                onNext = {
+                    when (lastSpotlightStep) {
+                        GuidedTourStep.TODAY_VIEWS -> {
+                            scope.launch { drawerState.open() }
+                            guidedTourStep = GuidedTourStep.MENU_LISTS
+                        }
+                        GuidedTourStep.MENU_LISTS -> {
+                            guidedTourStep = GuidedTourStep.MENU_AREAS_PROJECTS
+                        }
+                        GuidedTourStep.MENU_AREAS_PROJECTS -> {
+                            finishGuidedTour()
+                        }
+                        else -> Unit
+                    }
+                },
+                onBack = {
+                    when (lastSpotlightStep) {
+                        GuidedTourStep.TODAY_VIEWS -> {
+                            guidedTourStep = GuidedTourStep.DAILY_ACTIONS
+                        }
+                        GuidedTourStep.MENU_LISTS -> {
+                            scope.launch { drawerState.close() }
+                            guidedTourStep = GuidedTourStep.TODAY_VIEWS
+                        }
+                        GuidedTourStep.MENU_AREAS_PROJECTS -> {
+                            guidedTourStep = GuidedTourStep.MENU_LISTS
+                        }
+                        else -> Unit
+                    }
+                },
+                onSkip = finishGuidedTour
             )
         }
         }
+    }
+
+    activeFeatureGuide?.let { guide ->
+        FeatureGuideBottomSheet(
+            guide = guide,
+            onDismiss = {
+                val shouldOpenTimer = pendingOpenTimerAfterGuide && guide == FeatureGuideType.FOCUS_TIMER
+                activeFeatureGuide = null
+                pendingOpenTimerAfterGuide = false
+                if (shouldOpenTimer) {
+                    showTimerSheet = true
+                }
+            }
+        )
     }
 
     if (showTimerSheet) {

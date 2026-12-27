@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
                             widgetLaunchRequest = pendingWidgetLaunch.value,
                             onConsumeWidgetLaunchRequest = { pendingWidgetLaunch.value = null },
                             onMarkTutorialSeen = { preferencesRepository.markTutorialSeen() },
+                            onMarkFocusTimerGuideSeen = { preferencesRepository.markFocusTimerGuideSeen() },
                             onCustomPomodoroMinutesChange = { minutes ->
                                 preferencesRepository.setLastCustomPomodoroMinutes(minutes)
                             },

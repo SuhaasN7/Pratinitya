@@ -69,5 +69,6 @@ data class AppPreferences(
     val compactTaskRows: Boolean = false,
     val completionSoundStyle: CompletionSoundStyle = CompletionSoundStyle.BUBBLE_POP,
     val hapticsEnabled: Boolean = true,
-    val hasSeenTutorial: Boolean = false
+    val hasSeenTutorial: Boolean = false,
+    val hasSeenFocusTimerGuide: Boolean = false
 )
