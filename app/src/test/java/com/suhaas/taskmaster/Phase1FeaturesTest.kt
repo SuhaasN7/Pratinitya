@@ -260,8 +260,26 @@ class Phase1FeaturesTest {
             assertEquals(today.toEpochDay(), afterToday[1L]?.scheduledDateEpochDay)
             assertEquals(ScheduleBucket.TODAY, afterToday[2L]?.scheduleBucket)
 
+            // 2b. Bulk Schedule to Tomorrow -> moves to SCHEDULED with tomorrow's epochDay
+            val tomorrowEpoch = today.plusDays(1).toEpochDay()
+            viewModel.bulkScheduleToDate(listOf(afterToday[1L]!!, afterToday[2L]!!), tomorrowEpoch)
+            runCurrent()
+            val afterTomorrow = viewModel.tasks.value.associateBy { it.id }
+            assertEquals(ScheduleBucket.SCHEDULED, afterTomorrow[1L]?.scheduleBucket)
+            assertEquals(tomorrowEpoch, afterTomorrow[1L]?.scheduledDateEpochDay)
+            assertEquals(ScheduleBucket.SCHEDULED, afterTomorrow[2L]?.scheduleBucket)
+
+            // 2c. Bulk Move to Someday -> clears dates/times and moves to SOMEDAY
+            viewModel.bulkMoveToSomeday(listOf(afterTomorrow[1L]!!, afterTomorrow[2L]!!))
+            runCurrent()
+            val afterSomeday = viewModel.tasks.value.associateBy { it.id }
+            assertEquals(ScheduleBucket.SOMEDAY, afterSomeday[1L]?.scheduleBucket)
+            assertNull(afterSomeday[1L]?.scheduledDateEpochDay)
+            assertNull(afterSomeday[1L]?.scheduledTimeMinutes)
+            assertEquals(ScheduleBucket.SOMEDAY, afterSomeday[2L]?.scheduleBucket)
+
             // 3. Bulk Set Priority
-            viewModel.bulkSetPriority(listOf(afterToday[1L]!!, afterToday[2L]!!), Priority.HIGH)
+            viewModel.bulkSetPriority(listOf(afterSomeday[1L]!!, afterSomeday[2L]!!), Priority.HIGH)
             runCurrent()
             val afterPrio = viewModel.tasks.value.associateBy { it.id }
             assertEquals(Priority.HIGH, afterPrio[1L]?.priority)

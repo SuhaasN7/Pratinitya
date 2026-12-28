@@ -14,10 +14,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.suhaas.taskmaster.ui.icons.TaskMasterIcons
 import androidx.compose.material3.*
@@ -315,37 +317,38 @@ private fun TaskRowContent(
     }
 
     val compactRows = LocalAppPreferences.current.compactTaskRows
+    val leadingCheckboxAlpha by animateFloatAsState(
+        targetValue = if (selectionMode) 0.38f else 1f,
+        animationSpec = TaskMasterMotion.emphasizedTween(150),
+        label = "leadingCheckboxAlpha"
+    )
     Row(
         verticalAlignment = Alignment.Top,
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = rowAlpha }
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = rowInteraction, indication = ripple(), onClick = onTaskClick)
             .padding(vertical = if (compactRows) 6.dp else 10.dp, horizontal = 10.dp)
     ) {
-        Box(modifier = Modifier.padding(top = 2.dp)) {
-            if (selectionMode) {
-                CircularCheckbox(
-                    checked = isSelected,
-                    onCheckedChange = onToggleSelect,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                )
-            } else {
-                val projectColor = task.project?.resolvedColor()
-                CircularCheckbox(
-                    checked = task.isCompleted,
-                    onCheckedChange = onToggleComplete,
-                    uncheckedBorderColor = projectColor ?: MaterialTheme.colorScheme.secondary,
-                    checkedFillColor = projectColor
-                )
-            }
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .graphicsLayer { alpha = rowAlpha * leadingCheckboxAlpha }
+        ) {
+            val projectColor = task.project?.resolvedColor()
+            CircularCheckbox(
+                checked = task.isCompleted,
+                onCheckedChange = if (selectionMode) onToggleSelect else onToggleComplete,
+                uncheckedBorderColor = projectColor ?: MaterialTheme.colorScheme.secondary,
+                checkedFillColor = projectColor
+            )
         }
         Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier
                 .weight(1f)
                 .graphicsLayer {
+                    alpha = rowAlpha
                     scaleX = titlePopScale
                     scaleY = titlePopScale
                 }
@@ -490,7 +493,13 @@ private fun TaskRowContent(
                 }
             }
         }
-        if (!selectionMode && !isFinished) {
+        if (selectionMode) {
+            SelectionCircleIndicator(
+                selected = isSelected,
+                onClick = onToggleSelect,
+                modifier = Modifier.size(36.dp)
+            )
+        } else if (!isFinished) {
             AnimatedIconButton(
                 onClick = onStartFocus,
                 modifier = Modifier.size(36.dp)
@@ -500,6 +509,55 @@ private fun TaskRowContent(
                     contentDescription = "Open focus timer",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionCircleIndicator(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fillScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "selectionFillScale"
+    )
+    val ringColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+        },
+        animationSpec = TaskMasterMotion.emphasizedTween(150),
+        label = "selectionRingColor"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(22.dp)
+                .border(width = 2.dp, color = ringColor, shape = CircleShape)
+        ) {
+            if (fillScale > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = fillScale
+                            scaleY = fillScale
+                        }
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
                 )
             }
         }

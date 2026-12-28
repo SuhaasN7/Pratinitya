@@ -81,3 +81,15 @@
    - Collapsible Week strip expanding into a full Month grid with task/deadline indicators.
    - Vertical hour-by-hour Day Timeline displaying timed tasks as proportional Start → End blocks + collapsible All-Day/Untimed tray.
    - Tap empty hour slots to create time-blocked tasks; drag blocks to reschedule time and drag bottom edge to resize duration.
+
+## 5. Play Store v1.0 & Post-Launch v1.1 Plan (Saved Notes)
+- **App Identity (Locked):** **Pratinitya** (`Pratinitya: To-Do & Planner`), `applicationId = com.suhaas.pratinitya`, GitHub `SuhaasN7/Pratinitya`.
+- **v1.0 Ship-First Rule (Active Now):** Feature freeze until Play Store closed testing -> production access is approved. Fix bugs/stability only; collect real-world tester feedback first.
+- **v1.1 — Craft & Cohesion Pass (After Play Store Production Access):**
+  - *Guiding Formula:* **Material 3 Expressive spring physics & standardized components underneath** + **Pratinitya's quiet Things-3-inspired "ink & paper" color restraint on top** (skip chunky/loud pastel M3 blobs).
+  - *5-Rule Unification Checklist (apply calmly screen-by-screen):*
+    1. **One popup/sheet pattern:** Standardize rounded sheets & typography instead of mixing `AlertDialog`, `DropdownMenu`, and full-screen overlays.
+    2. **One surface & elevation ladder:** Exact same card radius, padding, and shadow hierarchy across every screen.
+    3. **One spring motion set:** Adopt consistent spatial springs (moving/resizing cards & sheets) and effects springs (color/alpha transitions).
+    4. **Strict color budget:** 90% monochrome ink & surface; reserve accent colors strictly for user Projects and true urgent/overdue cues.
+    5. **Quieter rows & warmer empty states:** Reduce per-row visual repetition (e.g., subtler trailing focus icon) and craft calm, intentional empty states.

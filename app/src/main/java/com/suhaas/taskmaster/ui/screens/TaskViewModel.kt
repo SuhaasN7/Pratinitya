@@ -566,10 +566,32 @@ class TaskViewModel @Inject constructor(
     }
 
     fun bulkMoveToToday(selectedTasks: List<Task>) {
+        bulkScheduleToDate(selectedTasks, targetEpochDay = clockProvider.today().toEpochDay())
+    }
+
+    fun bulkScheduleToDate(selectedTasks: List<Task>, targetEpochDay: Long) {
         if (selectedTasks.isEmpty()) return
         viewModelScope.launch {
             val todayEpochDay = clockProvider.today().toEpochDay()
-            repository.bulkMoveToToday(selectedTasks, todayEpochDay = todayEpochDay)
+            repository.bulkScheduleToDate(
+                tasks = selectedTasks,
+                targetEpochDay = targetEpochDay,
+                todayEpochDay = todayEpochDay
+            )
+            selectedTasks.forEach { task ->
+                repository.getTaskSnapshot(task.id)?.let { updated ->
+                    syncRemindersForTask(updated)
+                }
+            }
+            feedbackManager.playCue(SoundCue.TASK_SAVED)
+            widgetUpdater.refreshAllWidgets()
+        }
+    }
+
+    fun bulkMoveToSomeday(selectedTasks: List<Task>) {
+        if (selectedTasks.isEmpty()) return
+        viewModelScope.launch {
+            repository.bulkMoveToSomeday(selectedTasks)
             selectedTasks.forEach { task ->
                 repository.getTaskSnapshot(task.id)?.let { updated ->
                     syncRemindersForTask(updated)

@@ -69,6 +69,7 @@ import com.suhaas.taskmaster.ui.components.PriorityFilterMenu
 import com.suhaas.taskmaster.ui.components.PriorityMenu
 import com.suhaas.taskmaster.ui.components.RollingCountContent
 import com.suhaas.taskmaster.ui.components.SwipeableTaskRow
+import com.suhaas.taskmaster.ui.components.TaskDatePickerDialog
 import com.suhaas.taskmaster.ui.components.TaskListSection
 import com.suhaas.taskmaster.ui.components.TaskMasterDropdownMenu
 import com.suhaas.taskmaster.ui.components.TaskMasterMenuItem
@@ -84,9 +85,11 @@ import com.suhaas.taskmaster.ui.theme.PriorityMediumColor
 import com.suhaas.taskmaster.ui.theme.TaskMasterMotion
 import com.suhaas.taskmaster.ui.theme.Things3Blue
 import com.suhaas.taskmaster.ui.theme.Things3PomodoroCoral
+import com.suhaas.taskmaster.ui.theme.Things3SomedayAmber
 import com.suhaas.taskmaster.ui.theme.Things3TodayYellow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import java.time.LocalDate
 
 val LocalSnackbarHostState = compositionLocalOf<SnackbarHostState?> { null }
 val LocalOpenSearch = staticCompositionLocalOf<() -> Unit> { {} }
@@ -121,6 +124,8 @@ fun TaskListScreen(
     onCreateProject: (String, Long?, (Long) -> Unit) -> Unit = { _, _, _ -> },
     onReorderTasks: ((List<Task>) -> Unit)? = null,
     onBulkMoveToToday: ((List<Task>) -> Unit)? = null,
+    onBulkScheduleDate: ((List<Task>, Long) -> Unit)? = null,
+    onBulkMoveToSomeday: ((List<Task>) -> Unit)? = null,
     onBulkAssignAreaProject: ((List<Task>, Long?, Long?) -> Unit)? = null,
     onBulkSetPriority: ((List<Task>, Priority) -> Unit)? = null,
     onBulkDelete: ((List<Task>) -> Unit)? = null,
@@ -149,13 +154,16 @@ fun TaskListScreen(
     var selectedTaskIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBulkAssignDialog by remember { mutableStateOf(false) }
     var showBulkPriorityMenu by remember { mutableStateOf(false) }
+    var showBulkScheduleMenu by remember { mutableStateOf(false) }
+    var showBulkDatePicker by remember { mutableStateOf(false) }
     var pendingBulkDeleteTasks by remember { mutableStateOf<List<Task>?>(null) }
     val appPrefs = LocalAppPreferences.current
     val openSearch = LocalOpenSearch.current
     val feedbackManager = LocalFeedbackManager.current
 
+    val hasBulkSchedule = onBulkMoveToToday != null || onBulkScheduleDate != null || onBulkMoveToSomeday != null
     val hasBulkActions = allowSelection && (
-        onBulkMoveToToday != null ||
+        hasBulkSchedule ||
             onBulkAssignAreaProject != null ||
             onBulkSetPriority != null ||
             onBulkDelete != null
@@ -199,6 +207,8 @@ fun TaskListScreen(
         isSelectionMode = false
         selectedTaskIds = emptySet()
         showBulkPriorityMenu = false
+        showBulkScheduleMenu = false
+        showBulkDatePicker = false
         showBulkAssignDialog = false
     }
 
@@ -840,16 +850,39 @@ fun TaskListScreen(
         ) {
             BulkSelectionActionBar(
                 enabled = selectedTasks.isNotEmpty(),
-                showMoveToToday = onBulkMoveToToday != null,
+                showSchedule = hasBulkSchedule,
+                showTomorrowAndPickDate = onBulkScheduleDate != null,
+                showSomeday = onBulkMoveToSomeday != null,
                 showAssign = onBulkAssignAreaProject != null,
                 showPriority = onBulkSetPriority != null,
                 showDelete = onBulkDelete != null,
+                scheduleMenuExpanded = showBulkScheduleMenu,
+                onDismissScheduleMenu = { showBulkScheduleMenu = false },
                 priorityMenuExpanded = showBulkPriorityMenu,
                 onDismissPriorityMenu = { showBulkPriorityMenu = false },
+                onOpenSchedule = { showBulkScheduleMenu = true },
                 onMoveToToday = {
                     val batch = selectedTasks
                     exitSelectionMode()
-                    onBulkMoveToToday?.invoke(batch)
+                    if (onBulkMoveToToday != null) {
+                        onBulkMoveToToday(batch)
+                    } else {
+                        onBulkScheduleDate?.invoke(batch, LocalDate.now().toEpochDay())
+                    }
+                },
+                onMoveToTomorrow = {
+                    val batch = selectedTasks
+                    exitSelectionMode()
+                    onBulkScheduleDate?.invoke(batch, LocalDate.now().plusDays(1).toEpochDay())
+                },
+                onMoveToSomeday = {
+                    val batch = selectedTasks
+                    exitSelectionMode()
+                    onBulkMoveToSomeday?.invoke(batch)
+                },
+                onOpenPickDate = {
+                    showBulkScheduleMenu = false
+                    showBulkDatePicker = true
                 },
                 onOpenAssign = { showBulkAssignDialog = true },
                 onOpenPriority = { showBulkPriorityMenu = true },
@@ -865,6 +898,23 @@ fun TaskListScreen(
                     } else {
                         exitSelectionMode()
                         onBulkDelete?.invoke(batch)
+                    }
+                }
+            )
+        }
+
+        if (showBulkDatePicker && selectedTasks.isNotEmpty()) {
+            TaskDatePickerDialog(
+                initialSelectedEpochDay = LocalDate.now().plusDays(1).toEpochDay(),
+                confirmLabel = "Schedule",
+                onDismiss = { showBulkDatePicker = false },
+                onConfirm = { pickedEpochDay ->
+                    if (pickedEpochDay != null) {
+                        val batch = selectedTasks
+                        exitSelectionMode()
+                        onBulkScheduleDate?.invoke(batch, pickedEpochDay)
+                    } else {
+                        showBulkDatePicker = false
                     }
                 }
             )
@@ -1044,13 +1094,21 @@ fun EmptyTaskState(
 @Composable
 private fun BulkSelectionActionBar(
     enabled: Boolean,
-    showMoveToToday: Boolean,
+    showSchedule: Boolean,
+    showTomorrowAndPickDate: Boolean,
+    showSomeday: Boolean,
     showAssign: Boolean,
     showPriority: Boolean,
     showDelete: Boolean,
+    scheduleMenuExpanded: Boolean,
+    onDismissScheduleMenu: () -> Unit,
     priorityMenuExpanded: Boolean,
     onDismissPriorityMenu: () -> Unit,
+    onOpenSchedule: () -> Unit,
     onMoveToToday: () -> Unit,
+    onMoveToTomorrow: () -> Unit,
+    onMoveToSomeday: () -> Unit,
+    onOpenPickDate: () -> Unit,
     onOpenAssign: () -> Unit,
     onOpenPriority: () -> Unit,
     onSelectPriority: (Priority) -> Unit,
@@ -1092,15 +1150,64 @@ private fun BulkSelectionActionBar(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            if (showMoveToToday) {
-                BulkActionButton(
-                    icon = TaskMasterIcons.Star,
-                    label = "Today",
-                    tint = if (isEInk) MaterialTheme.colorScheme.primary else Things3TodayYellow,
-                    enabled = enabled,
-                    onClick = onMoveToToday,
+            if (showSchedule) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    BulkActionButton(
+                        icon = TaskMasterIcons.DateRange,
+                        label = "When",
+                        tint = if (isEInk) MaterialTheme.colorScheme.primary else Things3TodayYellow,
+                        enabled = enabled,
+                        onClick = onOpenSchedule,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TaskMasterDropdownMenu(
+                        expanded = scheduleMenuExpanded,
+                        onDismissRequest = onDismissScheduleMenu
+                    ) {
+                        TaskMasterMenuItem(
+                            text = "Today",
+                            icon = TaskMasterIcons.Star,
+                            iconTint = if (isEInk) MaterialTheme.colorScheme.primary else Things3TodayYellow,
+                            onClick = {
+                                onDismissScheduleMenu()
+                                onMoveToToday()
+                            }
+                        )
+                        if (showTomorrowAndPickDate) {
+                            TaskMasterMenuItem(
+                                text = "Tomorrow",
+                                icon = TaskMasterIcons.DateRange,
+                                iconTint = if (isEInk) MaterialTheme.colorScheme.primary else PriorityHighColor,
+                                onClick = {
+                                    onDismissScheduleMenu()
+                                    onMoveToTomorrow()
+                                }
+                            )
+                        }
+                        if (showSomeday) {
+                            TaskMasterMenuItem(
+                                text = "Someday",
+                                icon = TaskMasterIcons.Archive,
+                                iconTint = if (isEInk) MaterialTheme.colorScheme.primary else Things3SomedayAmber,
+                                onClick = {
+                                    onDismissScheduleMenu()
+                                    onMoveToSomeday()
+                                }
+                            )
+                        }
+                        if (showTomorrowAndPickDate) {
+                            TaskMasterMenuItem(
+                                text = "Pick Date…",
+                                icon = TaskMasterIcons.Event,
+                                iconTint = if (isEInk) MaterialTheme.colorScheme.primary else Things3Blue,
+                                onClick = onOpenPickDate
+                            )
+                        }
+                    }
+                }
             }
             if (showAssign) {
                 BulkActionButton(

@@ -576,24 +576,50 @@ class TaskRepository @Inject constructor(
         taskDao.purgeExpiredTrash(cutoffMillis)
     }
 
-    suspend fun bulkMoveToToday(tasks: List<Task>, todayEpochDay: Long) = transactionRunner.runInTransaction {
+    suspend fun bulkMoveToToday(tasks: List<Task>, todayEpochDay: Long) =
+        bulkScheduleToDate(tasks = tasks, targetEpochDay = todayEpochDay, todayEpochDay = todayEpochDay)
+
+    suspend fun bulkScheduleToDate(
+        tasks: List<Task>,
+        targetEpochDay: Long,
+        todayEpochDay: Long
+    ) = transactionRunner.runInTransaction {
         val now = System.currentTimeMillis()
+        val bucket = if (targetEpochDay <= todayEpochDay) ScheduleBucket.TODAY else ScheduleBucket.SCHEDULED
         tasks.forEach { task ->
             val shiftedEndDay = when {
                 task.endDateEpochDay != null && task.scheduledDateEpochDay != null -> {
                     val spanDays = (task.endDateEpochDay - task.scheduledDateEpochDay).coerceAtLeast(0L)
-                    todayEpochDay + spanDays
+                    targetEpochDay + spanDays
                 }
-                task.endDateEpochDay != null -> maxOf(task.endDateEpochDay, todayEpochDay)
+                task.endDateEpochDay != null -> maxOf(task.endDateEpochDay, targetEpochDay)
                 else -> null
             }
             taskDao.updateTask(
                 task.copy(
                     status = TaskStatus.OPEN,
                     completedAt = null,
-                    scheduleBucket = ScheduleBucket.TODAY,
-                    scheduledDateEpochDay = todayEpochDay,
+                    scheduleBucket = bucket,
+                    scheduledDateEpochDay = targetEpochDay,
                     endDateEpochDay = shiftedEndDay,
+                    updatedAt = now
+                ).toEntity()
+            )
+        }
+    }
+
+    suspend fun bulkMoveToSomeday(tasks: List<Task>) = transactionRunner.runInTransaction {
+        val now = System.currentTimeMillis()
+        tasks.forEach { task ->
+            taskDao.updateTask(
+                task.copy(
+                    status = TaskStatus.OPEN,
+                    completedAt = null,
+                    scheduleBucket = ScheduleBucket.SOMEDAY,
+                    scheduledDateEpochDay = null,
+                    scheduledTimeMinutes = null,
+                    endDateEpochDay = null,
+                    endTimeMinutes = null,
                     updatedAt = now
                 ).toEntity()
             )

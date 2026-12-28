@@ -59,6 +59,8 @@ fun UpcomingScreen(
             a.isCompleted == b.isCompleted && a.scheduledTimeMinutes == b.scheduledTimeMinutes
         },
         onBulkMoveToToday = viewModel::bulkMoveToToday,
+        onBulkScheduleDate = viewModel::bulkScheduleToDate,
+        onBulkMoveToSomeday = viewModel::bulkMoveToSomeday,
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,

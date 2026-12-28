@@ -35,6 +35,8 @@ fun InboxScreen(
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
         onReorderTasks = viewModel::reorderTasks,
         onBulkMoveToToday = viewModel::bulkMoveToToday,
+        onBulkScheduleDate = viewModel::bulkScheduleToDate,
+        onBulkMoveToSomeday = viewModel::bulkMoveToSomeday,
         onBulkAssignAreaProject = viewModel::bulkAssignAreaProject,
         onBulkSetPriority = viewModel::bulkSetPriority,
         onBulkDelete = viewModel::bulkDeleteTasks,
