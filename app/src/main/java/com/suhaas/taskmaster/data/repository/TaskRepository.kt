@@ -673,7 +673,26 @@ class TaskRepository @Inject constructor(
     }
 
     suspend fun updateTask(task: Task) {
-        taskDao.updateTask(task.copy(updatedAt = System.currentTimeMillis()).toEntity())
+        val validAreaId = task.areaId?.takeIf { areaDao.getAreaById(it) != null }
+        val validProject = task.projectId?.let { projectDao.getProjectById(it) }
+        val validProjectId = validProject?.id
+        val validHeadingId = if (validProjectId != null) {
+            task.headingId?.takeIf { projectDao.getHeadingById(it)?.projectId == validProjectId }
+        } else {
+            null
+        }
+        val validParentTemplateId = task.parentTemplateId?.takeIf {
+            it != task.id && taskDao.getTaskById(it) != null
+        }
+        taskDao.updateTask(
+            task.copy(
+                areaId = validAreaId,
+                projectId = validProjectId,
+                headingId = validHeadingId,
+                parentTemplateId = validParentTemplateId,
+                updatedAt = System.currentTimeMillis()
+            ).toEntity()
+        )
     }
 
     // --- Areas & Projects ---
@@ -689,6 +708,7 @@ class TaskRepository @Inject constructor(
     suspend fun deleteArea(area: Area) = transactionRunner.runInTransaction {
         val now = System.currentTimeMillis()
         taskDao.moveDirectAreaAnytimeTasksToInbox(areaId = area.id, updatedAt = now)
+        taskDao.clearAreaForTasks(areaId = area.id, updatedAt = now)
         areaDao.deleteArea(area.toEntity())
     }
 
@@ -706,17 +726,23 @@ class TaskRepository @Inject constructor(
     suspend fun deleteProject(project: Project) = transactionRunner.runInTransaction {
         val now = System.currentTimeMillis()
         taskDao.moveProjectAnytimeTasksToInbox(projectId = project.id, updatedAt = now)
+        taskDao.clearProjectForTasks(projectId = project.id, updatedAt = now)
         projectDao.deleteProject(project.toEntity())
     }
 
     fun getHeadingsForProject(projectId: Long): Flow<List<ProjectHeading>> =
         projectDao.getHeadingsForProject(projectId).map { list -> list.map { it.toDomain() } }
 
-    suspend fun addHeading(heading: ProjectHeading): Long =
-        projectDao.insertHeading(heading.toEntity())
+    suspend fun addHeading(heading: ProjectHeading): Long {
+        if (projectDao.getProjectById(heading.projectId) == null) return -1L
+        return projectDao.insertHeading(heading.toEntity())
+    }
 
-    suspend fun deleteHeading(heading: ProjectHeading) =
+    suspend fun deleteHeading(heading: ProjectHeading) = transactionRunner.runInTransaction {
+        val now = System.currentTimeMillis()
+        taskDao.clearHeadingForTasks(headingId = heading.id, updatedAt = now)
         projectDao.deleteHeading(heading.toEntity())
+    }
 
     // --- Subtasks ---
 
@@ -753,6 +779,32 @@ class TaskRepository @Inject constructor(
         }
     }
 
+    suspend fun moveTaskToHeadingAndReorder(
+        task: Task,
+        targetHeadingId: Long?,
+        orderedTasksInTargetSection: List<Task>
+    ) = transactionRunner.runInTransaction {
+        val validHeadingId = if (targetHeadingId != null && task.projectId != null) {
+            targetHeadingId.takeIf { projectDao.getHeadingById(it)?.projectId == task.projectId }
+        } else {
+            null
+        }
+        val now = System.currentTimeMillis()
+        orderedTasksInTargetSection.forEachIndexed { idx, item ->
+            val targetOrder = (idx + 1) * 10
+            val nextHeadingId = if (item.id == task.id) validHeadingId else item.headingId
+            if (item.headingId != nextHeadingId || item.sortOrder != targetOrder) {
+                taskDao.updateTask(
+                    item.copy(
+                        headingId = nextHeadingId,
+                        sortOrder = targetOrder,
+                        updatedAt = now
+                    ).toEntity()
+                )
+            }
+        }
+    }
+
     suspend fun reorderSubtasks(orderedSubtasks: List<Subtask>) = transactionRunner.runInTransaction {
         orderedSubtasks.forEachIndexed { idx, subtask ->
             val targetOrder = (idx + 1) * 10
@@ -774,6 +826,7 @@ class TaskRepository @Inject constructor(
 
     suspend fun moveProjectToArea(project: Project, targetAreaId: Long?, targetSortOrder: Int? = null) {
         if (targetAreaId != null && areaDao.getAreaById(targetAreaId) == null) return
+        if (projectDao.getProjectById(project.id) == null) return
         transactionRunner.runInTransaction {
             val now = System.currentTimeMillis()
             projectDao.updateProject(
@@ -788,6 +841,40 @@ class TaskRepository @Inject constructor(
                 newAreaId = targetAreaId,
                 updatedAt = now
             )
+        }
+    }
+
+    suspend fun moveProjectToAreaAndReorder(
+        project: Project,
+        targetAreaId: Long?,
+        orderedProjectsInTargetArea: List<Project>
+    ) {
+        val validAreaId = targetAreaId?.takeIf { areaDao.getAreaById(it) != null }
+        if (targetAreaId != null && validAreaId == null) return
+        if (projectDao.getProjectById(project.id) == null) return
+        transactionRunner.runInTransaction {
+            val now = System.currentTimeMillis()
+            val areaChanged = project.areaId != validAreaId
+            orderedProjectsInTargetArea.forEachIndexed { idx, item ->
+                val targetOrder = (idx + 1) * 10
+                val nextAreaId = if (item.id == project.id) validAreaId else item.areaId
+                if (item.areaId != nextAreaId || item.sortOrder != targetOrder) {
+                    projectDao.updateProject(
+                        item.copy(
+                            areaId = nextAreaId,
+                            sortOrder = targetOrder,
+                            updatedAt = now
+                        ).toEntity()
+                    )
+                }
+            }
+            if (areaChanged) {
+                taskDao.updateAreaForProjectTasks(
+                    projectId = project.id,
+                    newAreaId = validAreaId,
+                    updatedAt = now
+                )
+            }
         }
     }
 

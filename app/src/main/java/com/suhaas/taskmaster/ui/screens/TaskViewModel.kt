@@ -710,6 +710,65 @@ class TaskViewModel @Inject constructor(
         }
     }
 
+    fun moveTaskToHeadingAndReorder(
+        task: Task,
+        targetHeadingId: Long?,
+        orderedTasksInTargetSection: List<Task>
+    ) {
+        if (orderedTasksInTargetSection.isEmpty()) return
+        viewModelScope.launch {
+            repository.moveTaskToHeadingAndReorder(
+                task = task,
+                targetHeadingId = targetHeadingId,
+                orderedTasksInTargetSection = orderedTasksInTargetSection
+            )
+            widgetUpdater.refreshAllWidgets()
+        }
+    }
+
+    fun moveTaskToDateAndReorder(
+        task: Task,
+        targetEpochDay: Long,
+        orderedTasksInTargetSection: List<Task>
+    ) {
+        val currentEpoch = upcomingEpochDayFor(task) ?: task.scheduledDateEpochDay
+        if (currentEpoch == targetEpochDay) {
+            if (orderedTasksInTargetSection.size > 1) {
+                reorderTasks(orderedTasksInTargetSection)
+            }
+            return
+        }
+        val todayEpoch = clockProvider.today().toEpochDay()
+        val bucket = if (targetEpochDay <= todayEpoch) ScheduleBucket.TODAY else ScheduleBucket.SCHEDULED
+        val resolvedEndDate = when {
+            task.endDateEpochDay != null && task.scheduledDateEpochDay != null -> {
+                val spanDays = (task.endDateEpochDay - task.scheduledDateEpochDay).coerceAtLeast(0L)
+                if (spanDays > 0L || task.endTimeMinutes != null) targetEpochDay + spanDays else null
+            }
+            task.endTimeMinutes != null -> targetEpochDay
+            else -> null
+        }
+        val movedTask = task.copy(
+            scheduleBucket = bucket,
+            scheduledDateEpochDay = targetEpochDay,
+            endDateEpochDay = resolvedEndDate
+        )
+        viewModelScope.launch {
+            repository.updateTask(movedTask)
+            val reordered = orderedTasksInTargetSection.map {
+                if (it.id == task.id) movedTask else it
+            }
+            if (reordered.size > 1) {
+                repository.reorderTasks(reordered)
+            }
+            repository.getTaskSnapshot(task.id)?.let { updated ->
+                syncRemindersForTask(updated)
+            }
+            feedbackManager.playCue(SoundCue.TASK_SAVED)
+            widgetUpdater.refreshAllWidgets()
+        }
+    }
+
     fun reorderSubtasks(orderedSubtasks: List<Subtask>) {
         viewModelScope.launch { repository.reorderSubtasks(orderedSubtasks) }
     }
@@ -720,6 +779,22 @@ class TaskViewModel @Inject constructor(
 
     fun moveProjectToArea(project: Project, targetAreaId: Long?) {
         viewModelScope.launch { repository.moveProjectToArea(project, targetAreaId) }
+    }
+
+    fun moveProjectToAreaAndReorder(
+        project: Project,
+        targetAreaId: Long?,
+        orderedProjectsInTargetArea: List<Project>
+    ) {
+        if (orderedProjectsInTargetArea.isEmpty()) return
+        viewModelScope.launch {
+            repository.moveProjectToAreaAndReorder(
+                project = project,
+                targetAreaId = targetAreaId,
+                orderedProjectsInTargetArea = orderedProjectsInTargetArea
+            )
+            widgetUpdater.refreshAllWidgets()
+        }
     }
 
     fun updateProject(project: Project) {

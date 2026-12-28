@@ -239,6 +239,12 @@ internal class FakeTaskDao(
         }
     }
 
+    override suspend fun clearAreaForTasks(areaId: Long, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.areaId == areaId) it.copy(areaId = null, updatedAt = updatedAt) else it
+        }
+    }
+
     override suspend fun moveProjectAnytimeTasksToInbox(projectId: Long, updatedAt: Long) {
         tasks.value = tasks.value.map {
             if (it.projectId == projectId && it.areaId == null && it.scheduleBucket == ScheduleBucket.ANYTIME) {
@@ -246,6 +252,18 @@ internal class FakeTaskDao(
             } else {
                 it
             }
+        }
+    }
+
+    override suspend fun clearProjectForTasks(projectId: Long, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.projectId == projectId) it.copy(projectId = null, headingId = null, updatedAt = updatedAt) else it
+        }
+    }
+
+    override suspend fun clearHeadingForTasks(headingId: Long, updatedAt: Long) {
+        tasks.value = tasks.value.map {
+            if (it.headingId == headingId) it.copy(headingId = null, updatedAt = updatedAt) else it
         }
     }
 

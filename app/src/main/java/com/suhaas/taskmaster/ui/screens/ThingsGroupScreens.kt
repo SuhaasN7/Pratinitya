@@ -307,7 +307,7 @@ fun AreaScreen(
                                 val hit = localProjects.firstOrNull { proj ->
                                     projectRects[proj.id]?.containsPoint(pos) == true
                                 } ?: return@containerVerticalDragToReorder null
-                                val rect = projectRects[hit.id]!!
+                                val rect = projectRects[hit.id] ?: return@containerVerticalDragToReorder null
                                 DragHit(
                                     id = hit.id,
                                     isDirectHandle = pos.x >= rect.right - handleZonePx
@@ -482,7 +482,8 @@ fun ProjectScreen(
     val activeProjects by viewModel.activeProjects.collectAsStateWithLifecycle()
     val tags by viewModel.tags.collectAsStateWithLifecycle()
     val allTasks by viewModel.tasks.collectAsStateWithLifecycle()
-    val headings by viewModel.headingsForProject(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val headingsFlow = remember(projectId) { viewModel.headingsForProject(projectId) }
+    val headings by headingsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val project = allProjects.find { it.id == projectId }
     val isProjectCompleted = project?.status == TaskStatus.COMPLETED
@@ -541,6 +542,24 @@ fun ProjectScreen(
         onCreateArea = { title, cb -> viewModel.addArea(title, onCreated = cb) },
         onCreateProject = { title, areaId, cb -> viewModel.addProject(title, areaId, onCreated = cb) },
         onReorderTasks = viewModel::reorderTasks,
+        onMoveTaskToSection = if (headings.isNotEmpty()) {
+            { task, targetSectionId, orderedTasksInTarget ->
+                val targetHeadingId = when {
+                    targetSectionId == "project_${projectId}_ungrouped" -> null
+                    targetSectionId.startsWith("project_heading_") ->
+                        targetSectionId.removePrefix("project_heading_").toLongOrNull()
+                    else -> task.headingId
+                }
+                viewModel.moveTaskToHeadingAndReorder(
+                    task = task,
+                    targetHeadingId = targetHeadingId,
+                    orderedTasksInTargetSection = orderedTasksInTarget
+                )
+            }
+        } else {
+            null
+        },
+        defaultTopSectionId = "project_${projectId}_ungrouped",
         onBulkMoveToToday = viewModel::bulkMoveToToday,
         onBulkScheduleDate = viewModel::bulkScheduleToDate,
         onBulkMoveToSomeday = viewModel::bulkMoveToSomeday,

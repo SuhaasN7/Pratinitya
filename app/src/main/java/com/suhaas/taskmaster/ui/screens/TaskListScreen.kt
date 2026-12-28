@@ -123,6 +123,8 @@ fun TaskListScreen(
     onCreateArea: (String, (Long) -> Unit) -> Unit = { _, _ -> },
     onCreateProject: (String, Long?, (Long) -> Unit) -> Unit = { _, _, _ -> },
     onReorderTasks: ((List<Task>) -> Unit)? = null,
+    onMoveTaskToSection: ((Task, String, List<Task>) -> Unit)? = null,
+    defaultTopSectionId: String? = null,
     onBulkMoveToToday: ((List<Task>) -> Unit)? = null,
     onBulkScheduleDate: ((List<Task>, Long) -> Unit)? = null,
     onBulkMoveToSomeday: ((List<Task>) -> Unit)? = null,
@@ -515,36 +517,89 @@ fun TaskListScreen(
                             }
                         }
                     } else {
-                        val sections = remember(displayedTasks, sectionsProvider, onReorderTasks) {
-                            sectionsProvider?.invoke(displayedTasks)
-                                ?: listOf(
+                        val sections = sectionsProvider?.invoke(displayedTasks)
+                            ?: remember(displayedTasks, onReorderTasks) {
+                                listOf(
                                     TaskListSection(
                                         id = "default",
                                         tasks = displayedTasks,
                                         onReorderSection = onReorderTasks
                                     )
                                 )
-                        }
+                            }
                         val lazyListState = rememberLazyListState()
-                        var localSectionTasks by remember {
-                            mutableStateOf(sections.associate { it.id to it.tasks })
+                        var dragOverrideSection by remember {
+                            mutableStateOf<Pair<String, List<Task>>?>(null)
+                        }
+                        var dragFlatRows by remember {
+                            mutableStateOf<List<FlatStreamRow>?>(null)
                         }
                         var draggedTaskId by remember { mutableStateOf<Long?>(null) }
                         var draggedSectionId by remember { mutableStateOf<String?>(null) }
                         var dragOffsetY by remember { mutableFloatStateOf(0f) }
                         val haptic = LocalHapticFeedback.current
 
-                        LaunchedEffect(sections) {
-                            if (draggedTaskId == null) {
-                                localSectionTasks = sections.associate { it.id to it.tasks }
+                        val canMoveAcrossSections = onMoveTaskToSection != null &&
+                            (sections.size > 1 || (defaultTopSectionId != null && sections.any { it.id != defaultTopSectionId }))
+                        val liveFlatRows = if (canMoveAcrossSections) {
+                            buildList<FlatStreamRow> {
+                                sections.forEach { sec ->
+                                    sec.header?.let { add(FlatStreamRow.Header(sec.id, it)) }
+                                    sec.tasks.forEach { add(FlatStreamRow.TaskRow(it)) }
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+
+                        // Hold the dropped flat-stream order briefly until Room emits the matching order
+                        // so the card settles straight into its new spot with zero snap-back blink.
+                        LaunchedEffect(liveFlatRows, draggedTaskId, dragFlatRows) {
+                            val pending = dragFlatRows
+                            if (draggedTaskId == null && pending != null) {
+                                if (liveFlatRows.map { it.key } == pending.map { it.key }) {
+                                    dragFlatRows = null
+                                } else {
+                                    kotlinx.coroutines.delay(240L)
+                                    if (draggedTaskId == null) {
+                                        dragFlatRows = null
+                                    }
+                                }
                             }
                         }
 
-                        val hasAnyReorderableSection = remember(sections, customListContent, isSelectionMode, selectedPriorityFilter) {
+                        // Same zero-blink hold for intra-section drops (Inbox, Today, Someday, Area, Tag)
+                        LaunchedEffect(sections, draggedTaskId, dragOverrideSection) {
+                            val pending = dragOverrideSection
+                            if (draggedTaskId == null && pending != null) {
+                                val matchingSection = sections.firstOrNull { it.id == pending.first }
+                                if (matchingSection == null ||
+                                    matchingSection.tasks.map { it.id } == pending.second.map { it.id }
+                                ) {
+                                    dragOverrideSection = null
+                                } else {
+                                    kotlinx.coroutines.delay(240L)
+                                    if (draggedTaskId == null) {
+                                        dragOverrideSection = null
+                                    }
+                                }
+                            }
+                        }
+
+                        val hasAnyReorderableSection = remember(
+                            sections,
+                            customListContent,
+                            isSelectionMode,
+                            selectedPriorityFilter,
+                            canMoveAcrossSections
+                        ) {
                             !isSelectionMode &&
                                 selectedPriorityFilter == null &&
                                 customListContent == null &&
-                                sections.any { it.onReorderSection != null && it.tasks.size > 1 }
+                                (
+                                    (canMoveAcrossSections && sections.any { it.tasks.isNotEmpty() }) ||
+                                        sections.any { it.onReorderSection != null && it.tasks.size > 1 }
+                                    )
                         }
 
                         val dragContainerModifier = Modifier.containerVerticalDragToReorder(
@@ -556,38 +611,86 @@ fun TaskListScreen(
                                 } ?: return@containerVerticalDragToReorder null
                                 val taskId = hitInfo.key as? Long ?: return@containerVerticalDragToReorder null
                                 val owning = sections.firstOrNull { sec ->
-                                    sec.onReorderSection != null &&
-                                        (localSectionTasks[sec.id] ?: sec.tasks).let { list ->
-                                            list.size > 1 && list.any { it.id == taskId }
-                                        }
+                                    sec.tasks.any { it.id == taskId } &&
+                                        (canMoveAcrossSections || (sec.onReorderSection != null && sec.tasks.size > 1))
                                 } ?: return@containerVerticalDragToReorder null
                                 DragHit(id = taskId, isDirectHandle = false)
                             },
                             onDragStart = { taskId, _ ->
                                 val owning = sections.firstOrNull { sec ->
-                                    (localSectionTasks[sec.id] ?: sec.tasks).any { it.id == taskId }
+                                    sec.tasks.any { it.id == taskId }
                                 }
                                 if (owning != null) {
                                     feedbackManager.playCue(SoundCue.DRAG_PICKUP)
                                     draggedTaskId = taskId
                                     draggedSectionId = owning.id
+                                    if (canMoveAcrossSections) {
+                                        dragFlatRows = liveFlatRows
+                                    } else {
+                                        dragOverrideSection = owning.id to owning.tasks
+                                    }
                                     dragOffsetY = 0f
                                 }
                             },
                             onDrag = { deltaY, _ ->
                                 val activeId = draggedTaskId ?: return@containerVerticalDragToReorder
-                                val secId = draggedSectionId ?: return@containerVerticalDragToReorder
-                                val currentList = localSectionTasks[secId] ?: return@containerVerticalDragToReorder
                                 dragOffsetY += deltaY
 
                                 val visible = lazyListState.layoutInfo.visibleItemsInfo
                                 val draggedInfo = visible.firstOrNull { it.key == activeId }
                                     ?: return@containerVerticalDragToReorder
+                                val draggedCenterY = draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
+
+                                if (canMoveAcrossSections) {
+                                    val currentRows = dragFlatRows ?: return@containerVerticalDragToReorder
+                                    val curIdx = currentRows.indexOfFirst {
+                                        (it as? FlatStreamRow.TaskRow)?.task?.id == activeId
+                                    }
+                                    if (curIdx < 0) return@containerVerticalDragToReorder
+
+                                    if (dragOffsetY > 0f && curIdx < currentRows.lastIndex) {
+                                        val nextRow = currentRows[curIdx + 1]
+                                        val nextInfo = visible.firstOrNull { it.key == nextRow.key }
+                                        if (nextInfo != null &&
+                                            draggedCenterY > nextInfo.offset + nextInfo.size / 2f
+                                        ) {
+                                            val spacing = (nextInfo.offset - (draggedInfo.offset + draggedInfo.size)).coerceAtLeast(0)
+                                            val mutable = currentRows.toMutableList()
+                                            val moved = mutable.removeAt(curIdx)
+                                            mutable.add(curIdx + 1, moved)
+                                            dragFlatRows = mutable
+                                            dragOffsetY -= (nextInfo.size + spacing).toFloat()
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else if (dragOffsetY < 0f && curIdx > 0 &&
+                                        !(defaultTopSectionId == null && curIdx == 1 && currentRows[0] is FlatStreamRow.Header)
+                                    ) {
+                                        val prevRow = currentRows[curIdx - 1]
+                                        val prevInfo = visible.firstOrNull { it.key == prevRow.key }
+                                        if (prevInfo != null &&
+                                            draggedCenterY < prevInfo.offset + prevInfo.size / 2f
+                                        ) {
+                                            val spacing = (draggedInfo.offset - (prevInfo.offset + prevInfo.size)).coerceAtLeast(0)
+                                            val mutable = currentRows.toMutableList()
+                                            val moved = mutable.removeAt(curIdx)
+                                            mutable.add(curIdx - 1, moved)
+                                            dragFlatRows = mutable
+                                            dragOffsetY += (prevInfo.size + spacing).toFloat()
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    return@containerVerticalDragToReorder
+                                }
+
+                                val secId = draggedSectionId ?: return@containerVerticalDragToReorder
+                                val currentList = dragOverrideSection
+                                    ?.takeIf { it.first == secId }
+                                    ?.second
+                                    ?: return@containerVerticalDragToReorder
                                 val curIdx = currentList.indexOfFirst { it.id == activeId }
                                 if (curIdx < 0) return@containerVerticalDragToReorder
                                 val activeTask = currentList[curIdx]
 
-                                val draggedCenterY = draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
                                 if (dragOffsetY > 0f && curIdx < currentList.lastIndex) {
                                     val nextTask = currentList[curIdx + 1]
                                     val nextInfo = visible.firstOrNull { it.key == nextTask.id }
@@ -599,7 +702,7 @@ fun TaskListScreen(
                                         val mutable = currentList.toMutableList()
                                         val moved = mutable.removeAt(curIdx)
                                         mutable.add(curIdx + 1, moved)
-                                        localSectionTasks = localSectionTasks + (secId to mutable)
+                                        dragOverrideSection = secId to mutable
                                         dragOffsetY -= (nextInfo.size + spacing).toFloat()
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
@@ -614,28 +717,67 @@ fun TaskListScreen(
                                         val mutable = currentList.toMutableList()
                                         val moved = mutable.removeAt(curIdx)
                                         mutable.add(curIdx - 1, moved)
-                                        localSectionTasks = localSectionTasks + (secId to mutable)
+                                        dragOverrideSection = secId to mutable
                                         dragOffsetY += shift.toFloat()
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                 }
                             },
                             onDragEnd = {
+                                val activeId = draggedTaskId
                                 val secId = draggedSectionId
-                                val finalOrder = secId?.let { localSectionTasks[it] }
+                                val finalFlat = dragFlatRows
+                                val finalOrder = dragOverrideSection?.takeIf { it.first == secId }?.second
                                 val sec = secId?.let { id -> sections.firstOrNull { it.id == id } }
                                 draggedTaskId = null
                                 draggedSectionId = null
                                 dragOffsetY = 0f
-                                if (sec != null && finalOrder != null && finalOrder.map { it.id } != sec.tasks.map { it.id }) {
-                                    sec.onReorderSection?.invoke(finalOrder)
+
+                                if (canMoveAcrossSections && finalFlat != null && activeId != null) {
+                                    dragOverrideSection = null
+                                    val orderChanged = finalFlat.map { it.key } != liveFlatRows.map { it.key }
+                                    if (!orderChanged) {
+                                        dragFlatRows = null
+                                    } else {
+                                        val grouped = linkedMapOf<String, MutableList<Task>>()
+                                        var currentSec = defaultTopSectionId ?: sections.firstOrNull()?.id.orEmpty()
+                                        var targetSecForActive = currentSec
+                                        var activeTaskObj: Task? = null
+                                        finalFlat.forEach { row ->
+                                            when (row) {
+                                                is FlatStreamRow.Header -> currentSec = row.sectionId
+                                                is FlatStreamRow.TaskRow -> {
+                                                    grouped.getOrPut(currentSec) { mutableListOf() }.add(row.task)
+                                                    if (row.task.id == activeId) {
+                                                        targetSecForActive = currentSec
+                                                        activeTaskObj = row.task
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val movedTask = activeTaskObj
+                                        val targetTasks = grouped[targetSecForActive].orEmpty()
+                                        if (movedTask != null && targetTasks.isNotEmpty()) {
+                                            onMoveTaskToSection(movedTask, targetSecForActive, targetTasks)
+                                        } else {
+                                            dragFlatRows = null
+                                        }
+                                    }
+                                } else {
+                                    dragFlatRows = null
+                                    if (sec != null && finalOrder != null && finalOrder.map { it.id } != sec.tasks.map { it.id }) {
+                                        sec.onReorderSection?.invoke(finalOrder)
+                                    } else {
+                                        dragOverrideSection = null
+                                    }
                                 }
                             },
                             onDragCancel = {
                                 draggedTaskId = null
                                 draggedSectionId = null
+                                dragOverrideSection = null
+                                dragFlatRows = null
                                 dragOffsetY = 0f
-                                localSectionTasks = sections.associate { it.id to it.tasks }
                             }
                         )
 
@@ -653,6 +795,78 @@ fun TaskListScreen(
                             }
                             if (customListContent != null) {
                                 customListContent(displayedTasks)
+                            } else if (canMoveAcrossSections) {
+                                val activeFlatRows = dragFlatRows ?: liveFlatRows
+                                items(
+                                    items = activeFlatRows,
+                                    key = { it.key },
+                                    contentType = { if (it is FlatStreamRow.Header) "header" else "task" }
+                                ) { row ->
+                                    when (row) {
+                                        is FlatStreamRow.Header -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .animateItem(
+                                                        fadeInSpec = TaskMasterMotion.emphasizedTween(200),
+                                                        placementSpec = TaskMasterMotion.ItemPlacementSpring,
+                                                        fadeOutSpec = TaskMasterMotion.emphasizedTween(160)
+                                                    )
+                                            ) {
+                                                row.content()
+                                            }
+                                        }
+                                        is FlatStreamRow.TaskRow -> {
+                                            val task = row.task
+                                            val isDragging = draggedTaskId == task.id
+                                            val placementModifier = if (isDragging) {
+                                                Modifier
+                                            } else {
+                                                Modifier.animateItem(
+                                                    fadeInSpec = TaskMasterMotion.emphasizedTween(220),
+                                                    placementSpec = TaskMasterMotion.ItemPlacementSpring,
+                                                    fadeOutSpec = TaskMasterMotion.emphasizedTween(180)
+                                                )
+                                            }
+                                            val dragScale by animateFloatAsState(
+                                                targetValue = if (isDragging) 1.02f else 1f,
+                                                animationSpec = TaskMasterMotion.emphasizedTween(140),
+                                                label = "taskDragScale"
+                                            )
+                                            Box(
+                                                modifier = placementModifier
+                                                    .zIndex(if (isDragging) 20f else 0f)
+                                                    .graphicsLayer {
+                                                        translationY = if (isDragging) dragOffsetY else 0f
+                                                        scaleX = dragScale
+                                                        scaleY = dragScale
+                                                    }
+                                            ) {
+                                                SwipeableTaskRow(
+                                                    task = task,
+                                                    showBelongsToBadge = showBelongsToBadge,
+                                                    isDragging = isDragging,
+                                                    selectionMode = isSelectionMode,
+                                                    isSelected = task.id in selectedTaskIds,
+                                                    confirmBeforeDelete = appPrefs.confirmBeforeDelete,
+                                                    onToggleSelect = {
+                                                        feedbackManager.performLightTickHaptic()
+                                                        selectedTaskIds = if (task.id in selectedTaskIds) {
+                                                            selectedTaskIds - task.id
+                                                        } else {
+                                                            selectedTaskIds + task.id
+                                                        }
+                                                    },
+                                                    onTaskClick = { onTaskClick(task) },
+                                                    onToggleComplete = { onToggleComplete(task) },
+                                                    onSelectPriority = { priority -> onSetPriority(task, priority) },
+                                                    onStartFocus = { onStartTaskFocus(task) },
+                                                    onDelete = { requestDeleteTask(task) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 sections.forEach { section ->
                                     val sectionHeader = section.header
@@ -663,7 +877,13 @@ fun TaskListScreen(
                                             }
                                         }
                                     }
-                                    val sectionTasks = localSectionTasks[section.id] ?: section.tasks
+                                    val sectionTasks = dragOverrideSection
+                                        ?.takeIf {
+                                            it.first == section.id &&
+                                                (draggedTaskId != null || it.second.map { t -> t.id }.toSet() == section.tasks.map { t -> t.id }.toSet())
+                                        }
+                                        ?.second
+                                        ?: section.tasks
                                     items(
                                         items = sectionTasks,
                                         key = { it.id },
@@ -1417,5 +1637,22 @@ private fun BulkAssignOptionRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+private sealed interface FlatStreamRow {
+    val key: Any
+
+    data class Header(
+        val sectionId: String,
+        val content: @Composable () -> Unit
+    ) : FlatStreamRow {
+        override val key: Any get() = "section_header_$sectionId"
+    }
+
+    data class TaskRow(
+        val task: Task
+    ) : FlatStreamRow {
+        override val key: Any get() = task.id
     }
 }

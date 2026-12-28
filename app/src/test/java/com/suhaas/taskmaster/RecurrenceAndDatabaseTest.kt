@@ -4,6 +4,7 @@ import com.suhaas.taskmaster.data.local.DatabaseTransactionRunner
 import com.suhaas.taskmaster.data.local.converter.TaskMasterConverters
 import com.suhaas.taskmaster.data.local.entity.AreaEntity
 import com.suhaas.taskmaster.data.local.entity.ProjectEntity
+import com.suhaas.taskmaster.data.local.entity.ProjectHeadingEntity
 import com.suhaas.taskmaster.data.local.entity.TaskEntity
 import com.suhaas.taskmaster.domain.model.Area
 import com.suhaas.taskmaster.domain.model.Attachment
@@ -11,6 +12,7 @@ import com.suhaas.taskmaster.domain.model.AttachmentType
 import com.suhaas.taskmaster.domain.model.PomodoroPhase
 import com.suhaas.taskmaster.domain.model.Priority
 import com.suhaas.taskmaster.domain.model.Project
+import com.suhaas.taskmaster.domain.model.ProjectHeading
 import com.suhaas.taskmaster.domain.model.RecurrenceFrequency
 import com.suhaas.taskmaster.domain.model.RecurrenceMode
 import com.suhaas.taskmaster.domain.model.RecurrenceRule
@@ -545,5 +547,125 @@ class RecurrenceAndDatabaseTest {
         assertNotNull(r2.nextTaskId)
         val day3Task = repository.getTasks().first().first { it.id == r2.nextTaskId }
         assertEquals(day2.plusDays(1).toEpochDay(), day3Task.scheduledDateEpochDay)
+    }
+
+    @Test
+    fun deleteHeadingClearsTaskHeadingIdsAndUpdateTaskSanitizesStaleForeignKeys() = runBlocking {
+        val projectDao = FakeProjectDao(
+            initialProjects = listOf(
+                ProjectEntity(id = 10L, title = "Project A"),
+                ProjectEntity(id = 20L, title = "Project B")
+            ),
+            initialHeadings = listOf(
+                ProjectHeadingEntity(id = 100L, projectId = 10L, title = "Phase 1"),
+                ProjectHeadingEntity(id = 200L, projectId = 20L, title = "Other Heading")
+            )
+        )
+        val taskDao = FakeTaskDao(
+            listOf(
+                TaskEntity(
+                    id = 1L,
+                    title = "Under Phase 1",
+                    scheduleBucket = ScheduleBucket.ANYTIME,
+                    projectId = 10L,
+                    headingId = 100L
+                )
+            )
+        )
+        val repository = createTestRepository(taskDao = taskDao, projectDao = projectDao)
+
+        // Deleting heading explicitly clears headingId on tasks so Room invalidates tasks Flow
+        repository.deleteHeading(ProjectHeading(id = 100L, projectId = 10L, title = "Phase 1"))
+        val afterDelete = taskDao.getTaskById(1L)
+        assertEquals(10L, afterDelete?.projectId)
+        assertNull(afterDelete?.headingId)
+
+        // Updating a task with a stale deleted headingId or cross-project headingId sanitizes to null
+        val loaded = repository.getTasks().first().first { it.id == 1L }
+        repository.updateTask(loaded.copy(title = "Edited", headingId = 100L))
+        assertNull(taskDao.getTaskById(1L)?.headingId)
+        assertEquals("Edited", taskDao.getTaskById(1L)?.title)
+
+        repository.updateTask(loaded.copy(title = "Cross-project", headingId = 200L))
+        assertNull(taskDao.getTaskById(1L)?.headingId)
+    }
+
+    @Test
+    fun moveTaskToHeadingAndReorderUpdatesHeadingAndSortOrderAtomically() = runBlocking {
+        val projectDao = FakeProjectDao(
+            initialProjects = listOf(ProjectEntity(id = 10L, title = "Goa Trip")),
+            initialHeadings = listOf(
+                ProjectHeadingEntity(id = 101L, projectId = 10L, title = "Before Leaving"),
+                ProjectHeadingEntity(id = 102L, projectId = 10L, title = "At the Beach")
+            )
+        )
+        val taskDao = FakeTaskDao(
+            listOf(
+                TaskEntity(id = 1L, title = "Book flights", projectId = 10L, headingId = null, sortOrder = 10),
+                TaskEntity(id = 2L, title = "Pack bags", projectId = 10L, headingId = 101L, sortOrder = 10),
+                TaskEntity(id = 3L, title = "Print tickets", projectId = 10L, headingId = 101L, sortOrder = 20)
+            )
+        )
+        val repository = createTestRepository(taskDao = taskDao, projectDao = projectDao)
+        val tasksById = repository.getTasks().first().associateBy { it.id }
+
+        // Drag "Book flights" between "Pack bags" and "Print tickets" under Heading 101
+        repository.moveTaskToHeadingAndReorder(
+            task = tasksById[1L]!!,
+            targetHeadingId = 101L,
+            orderedTasksInTargetSection = listOf(tasksById[2L]!!, tasksById[1L]!!, tasksById[3L]!!)
+        )
+
+        assertEquals(101L, taskDao.getTaskById(1L)?.headingId)
+        assertEquals(10, taskDao.getTaskById(2L)?.sortOrder)
+        assertEquals(20, taskDao.getTaskById(1L)?.sortOrder)
+        assertEquals(30, taskDao.getTaskById(3L)?.sortOrder)
+
+        // Drag "Book flights" back above Heading 101 into Ungrouped (headingId = null)
+        val updated1 = repository.getTasks().first().first { it.id == 1L }
+        repository.moveTaskToHeadingAndReorder(
+            task = updated1,
+            targetHeadingId = null,
+            orderedTasksInTargetSection = listOf(updated1)
+        )
+        assertNull(taskDao.getTaskById(1L)?.headingId)
+        assertEquals(10, taskDao.getTaskById(1L)?.sortOrder)
+    }
+
+    @Test
+    fun moveProjectToAreaAndReorderSyncsTasksAndOrderAtomically() = runBlocking {
+        val areaDao = FakeAreaDao(listOf(AreaEntity(id = 1L, title = "Home")))
+        val projectDao = FakeProjectDao(
+            initialProjects = listOf(
+                ProjectEntity(id = 10L, title = "Goa Trip", areaId = null, sortOrder = 10),
+                ProjectEntity(id = 11L, title = "Kitchen Reno", areaId = 1L, sortOrder = 10)
+            )
+        )
+        val taskDao = FakeTaskDao(
+            listOf(TaskEntity(id = 100L, title = "Book flights", projectId = 10L, areaId = null))
+        )
+        val repository = createTestRepository(taskDao = taskDao, areaDao = areaDao, projectDao = projectDao)
+        val projectsById = repository.getProjects().first().associateBy { it.id }
+
+        // Move "Goa Trip" into Area 1 above "Kitchen Reno"
+        repository.moveProjectToAreaAndReorder(
+            project = projectsById[10L]!!,
+            targetAreaId = 1L,
+            orderedProjectsInTargetArea = listOf(projectsById[10L]!!, projectsById[11L]!!)
+        )
+        assertEquals(1L, projectDao.getProjectById(10L)?.areaId)
+        assertEquals(10, projectDao.getProjectById(10L)?.sortOrder)
+        assertEquals(20, projectDao.getProjectById(11L)?.sortOrder)
+        assertEquals(1L, taskDao.getTaskById(100L)?.areaId)
+
+        // Move "Goa Trip" back out to Standalone (areaId = null)
+        val moved = repository.getProjects().first().first { it.id == 10L }
+        repository.moveProjectToAreaAndReorder(
+            project = moved,
+            targetAreaId = null,
+            orderedProjectsInTargetArea = listOf(moved)
+        )
+        assertNull(projectDao.getProjectById(10L)?.areaId)
+        assertNull(taskDao.getTaskById(100L)?.areaId)
     }
 }

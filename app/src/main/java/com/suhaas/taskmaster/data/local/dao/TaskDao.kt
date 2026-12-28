@@ -129,8 +129,17 @@ interface TaskDao {
     @Query("UPDATE tasks SET scheduleBucket = 'INBOX', updatedAt = :updatedAt WHERE areaId = :areaId AND projectId IS NULL AND scheduleBucket = 'ANYTIME'")
     suspend fun moveDirectAreaAnytimeTasksToInbox(areaId: Long, updatedAt: Long)
 
+    @Query("UPDATE tasks SET areaId = NULL, updatedAt = :updatedAt WHERE areaId = :areaId")
+    suspend fun clearAreaForTasks(areaId: Long, updatedAt: Long)
+
     @Query("UPDATE tasks SET scheduleBucket = 'INBOX', updatedAt = :updatedAt WHERE projectId = :projectId AND areaId IS NULL AND scheduleBucket = 'ANYTIME'")
     suspend fun moveProjectAnytimeTasksToInbox(projectId: Long, updatedAt: Long)
+
+    @Query("UPDATE tasks SET projectId = NULL, headingId = NULL, updatedAt = :updatedAt WHERE projectId = :projectId")
+    suspend fun clearProjectForTasks(projectId: Long, updatedAt: Long)
+
+    @Query("UPDATE tasks SET headingId = NULL, updatedAt = :updatedAt WHERE headingId = :headingId")
+    suspend fun clearHeadingForTasks(headingId: Long, updatedAt: Long)
 
     @Query("DELETE FROM tasks WHERE id = :taskId")
     suspend fun permanentlyDeleteTaskById(taskId: Long)

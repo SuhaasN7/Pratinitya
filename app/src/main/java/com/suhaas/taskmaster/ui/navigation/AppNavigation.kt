@@ -1,6 +1,7 @@
 package com.suhaas.taskmaster.ui.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,9 +14,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import com.suhaas.taskmaster.ui.icons.TaskMasterIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +51,7 @@ import androidx.navigation.navArgument
 import com.suhaas.taskmaster.audio.LocalFeedbackManager
 import com.suhaas.taskmaster.audio.SoundCue
 import com.suhaas.taskmaster.notification.ExactAlarmPermissionHelper
+import com.suhaas.taskmaster.domain.model.Area
 import com.suhaas.taskmaster.domain.model.DefaultStartScreen
 import com.suhaas.taskmaster.domain.model.FocusTimerStyle
 import com.suhaas.taskmaster.domain.model.PomodoroPhase
@@ -253,11 +256,11 @@ fun AppNavigation(
     var timerSuggestedMinutes by remember { mutableStateOf<Int?>(null) }
     var showNewAreaDialog by remember { mutableStateOf(false) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
-    var draggedDrawerProject by remember { mutableStateOf<Project?>(null) }
+    var draggedDrawerProjectId by remember { mutableStateOf<Long?>(null) }
 
     val appPrefs = LocalAppPreferences.current
     val isEInk = LocalIsEInkTheme.current
-    val drawerScrollState = rememberScrollState()
+    val drawerLazyListState = rememberLazyListState()
     var guidedTourStep by remember {
         mutableStateOf<GuidedTourStep?>(
             if (!appPrefs.hasSeenTutorial && widgetLaunchRequest == null) GuidedTourStep.WELCOME else null
@@ -271,7 +274,7 @@ fun AppNavigation(
 
     LaunchedEffect(guidedTourStep) {
         if (guidedTourStep == GuidedTourStep.MENU_LISTS || guidedTourStep == GuidedTourStep.MENU_AREAS_PROJECTS) {
-            drawerScrollState.animateScrollTo(0)
+            drawerLazyListState.animateScrollToItem(0)
         }
     }
 
@@ -424,354 +427,368 @@ fun AppNavigation(
             scaleY = detailRecedeScale
         },
         drawerState = drawerState,
-        gesturesEnabled = selectedTask == null && !showSearchOverlay && !showSettingsOverlay && guidedTourStep == null && draggedDrawerProject == null,
+        gesturesEnabled = selectedTask == null && !showSearchOverlay && !showSettingsOverlay && guidedTourStep == null,
         drawerContent = {
             ModalDrawerSheet {
-                Column(
+                val primaryDrawerDestinations = remember {
+                    smartDestinations.filter { it.route != Routes.TRASH }
+                }
+                val trashDestination = remember {
+                    smartDestinations.first { it.route == Routes.TRASH }
+                }
+                val drawerFeedback = LocalFeedbackManager.current
+                val drawerHaptic = LocalHapticFeedback.current
+                val drawerHandleZonePx = with(LocalDensity.current) { 56.dp.toPx() }
+
+                val liveDrawerRows = remember(areas, projects) {
+                    buildList<DrawerStreamRow> {
+                        areas.forEach { area ->
+                            add(DrawerStreamRow.AreaRow(area))
+                            projects.filter { it.areaId == area.id }.forEach { proj ->
+                                add(DrawerStreamRow.ProjectRow(proj))
+                            }
+                        }
+                        if (areas.isNotEmpty()) {
+                            add(DrawerStreamRow.StandaloneDivider)
+                        }
+                        projects.filter { it.areaId == null }.forEach { proj ->
+                            add(DrawerStreamRow.ProjectRow(proj))
+                        }
+                    }
+                }
+                var dragDrawerRows by remember { mutableStateOf<List<DrawerStreamRow>?>(null) }
+                var draggedProjectOffsetY by remember { mutableFloatStateOf(0f) }
+
+                LaunchedEffect(liveDrawerRows, draggedDrawerProjectId, dragDrawerRows) {
+                    val pending = dragDrawerRows
+                    if (draggedDrawerProjectId == null && pending != null) {
+                        if (liveDrawerRows.map { it.key } == pending.map { it.key }) {
+                            dragDrawerRows = null
+                        } else {
+                            kotlinx.coroutines.delay(240L)
+                            if (draggedDrawerProjectId == null) {
+                                dragDrawerRows = null
+                            }
+                        }
+                    }
+                }
+
+                val canDragDrawerProjects = projects.isNotEmpty() && (projects.size > 1 || areas.isNotEmpty())
+                val activeDrawerRows = dragDrawerRows ?: liveDrawerRows
+
+                val drawerDragModifier = Modifier.containerVerticalDragToReorder(
+                    enabled = canDragDrawerProjects && guidedTourStep == null,
+                    findItemAt = { pos ->
+                        val layoutInfo = drawerLazyListState.layoutInfo
+                        val adjustedY = pos.y - layoutInfo.beforeContentPadding
+                        val hitInfo = layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                            adjustedY >= info.offset && adjustedY <= info.offset + info.size
+                        } ?: return@containerVerticalDragToReorder null
+                        val keyStr = hitInfo.key as? String ?: return@containerVerticalDragToReorder null
+                        if (!keyStr.startsWith("drawer_project_")) return@containerVerticalDragToReorder null
+                        val projectId = keyStr.removePrefix("drawer_project_").toLongOrNull()
+                            ?: return@containerVerticalDragToReorder null
+                        val viewportWidth = layoutInfo.viewportSize.width.toFloat()
+                        DragHit(
+                            id = projectId,
+                            isDirectHandle = pos.x >= viewportWidth - drawerHandleZonePx
+                        )
+                    },
+                    onDragStart = { id, _ ->
+                        if (liveDrawerRows.any { (it as? DrawerStreamRow.ProjectRow)?.project?.id == id }) {
+                            drawerFeedback.playCue(SoundCue.DRAG_PICKUP)
+                            draggedDrawerProjectId = id
+                            dragDrawerRows = liveDrawerRows
+                            draggedProjectOffsetY = 0f
+                        }
+                    },
+                    onDrag = { deltaY, _ ->
+                        val activeId = draggedDrawerProjectId ?: return@containerVerticalDragToReorder
+                        val currentRows = dragDrawerRows ?: return@containerVerticalDragToReorder
+                        draggedProjectOffsetY += deltaY
+
+                        val activeKey = "drawer_project_$activeId"
+                        val visible = drawerLazyListState.layoutInfo.visibleItemsInfo
+                        val draggedInfo = visible.firstOrNull { it.key == activeKey }
+                            ?: return@containerVerticalDragToReorder
+                        val curIdx = currentRows.indexOfFirst { it.key == activeKey }
+                        if (curIdx < 0) return@containerVerticalDragToReorder
+
+                        val draggedCenterY = draggedInfo.offset + draggedInfo.size / 2f + draggedProjectOffsetY
+
+                        if (draggedProjectOffsetY > 0f && curIdx < currentRows.lastIndex) {
+                            val nextRow = currentRows[curIdx + 1]
+                            val nextInfo = visible.firstOrNull { it.key == nextRow.key }
+                            if (nextInfo != null && draggedCenterY > nextInfo.offset + nextInfo.size / 2f) {
+                                val spacing = (nextInfo.offset - (draggedInfo.offset + draggedInfo.size)).coerceAtLeast(0)
+                                val mutable = currentRows.toMutableList()
+                                val moved = mutable.removeAt(curIdx)
+                                mutable.add(curIdx + 1, moved)
+                                dragDrawerRows = mutable
+                                draggedProjectOffsetY -= (nextInfo.size + spacing).toFloat()
+                                drawerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        } else if (draggedProjectOffsetY < 0f && curIdx > 0) {
+                            val prevRow = currentRows[curIdx - 1]
+                            val prevInfo = visible.firstOrNull { it.key == prevRow.key }
+                            if (prevInfo != null && draggedCenterY < prevInfo.offset + prevInfo.size / 2f) {
+                                val spacing = (draggedInfo.offset - (prevInfo.offset + prevInfo.size)).coerceAtLeast(0)
+                                val mutable = currentRows.toMutableList()
+                                val moved = mutable.removeAt(curIdx)
+                                mutable.add(curIdx - 1, moved)
+                                dragDrawerRows = mutable
+                                draggedProjectOffsetY += (prevInfo.size + spacing).toFloat()
+                                drawerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val activeId = draggedDrawerProjectId
+                        val finalRows = dragDrawerRows
+                        draggedDrawerProjectId = null
+                        draggedProjectOffsetY = 0f
+
+                        if (activeId != null && finalRows != null) {
+                            val orderChanged = finalRows.map { it.key } != liveDrawerRows.map { it.key }
+                            if (!orderChanged) {
+                                dragDrawerRows = null
+                            } else {
+                                val grouped = linkedMapOf<Long?, MutableList<Project>>()
+                                var currentArea: Long? = null
+                                var targetAreaForActive: Long? = null
+                                var movedProject: Project? = null
+                                finalRows.forEach { row ->
+                                    when (row) {
+                                        is DrawerStreamRow.AreaRow -> currentArea = row.area.id
+                                        DrawerStreamRow.StandaloneDivider -> currentArea = null
+                                        is DrawerStreamRow.ProjectRow -> {
+                                            grouped.getOrPut(currentArea) { mutableListOf() }.add(row.project)
+                                            if (row.project.id == activeId) {
+                                                targetAreaForActive = currentArea
+                                                movedProject = row.project
+                                            }
+                                        }
+                                    }
+                                }
+                                val proj = movedProject
+                                val targetList = grouped[targetAreaForActive].orEmpty()
+                                if (proj != null && targetList.isNotEmpty()) {
+                                    viewModel.moveProjectToAreaAndReorder(
+                                        project = proj,
+                                        targetAreaId = targetAreaForActive,
+                                        orderedProjectsInTargetArea = targetList
+                                    )
+                                } else {
+                                    dragDrawerRows = null
+                                }
+                            }
+                        } else {
+                            dragDrawerRows = null
+                        }
+                    },
+                    onDragCancel = {
+                        draggedDrawerProjectId = null
+                        draggedProjectOffsetY = 0f
+                        dragDrawerRows = null
+                    }
+                )
+
+                LazyColumn(
+                    state = drawerLazyListState,
+                    userScrollEnabled = draggedDrawerProjectId == null,
+                    contentPadding = PaddingValues(vertical = 16.dp),
                     modifier = Modifier
                         .fillMaxHeight()
-                        .verticalScroll(drawerScrollState, enabled = draggedDrawerProject == null)
-                        .padding(vertical = 16.dp)
+                        .then(drawerDragModifier)
                 ) {
-                    val primaryDrawerDestinations = remember {
-                        smartDestinations.filter { it.route != Routes.TRASH }
-                    }
-                    val trashDestination = remember {
-                        smartDestinations.first { it.route == Routes.TRASH }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                drawerListsBounds = coords.boundsInRoot()
-                            }
-                    ) {
-                        primaryDrawerDestinations.forEach { destination ->
-                            val selected = currentRoute == destination.route
-                            val badgeCount = when (destination.route) {
-                                Routes.INBOX -> inboxTasks.size
-                                Routes.TODAY -> todayTasks.count { it.status == TaskStatus.OPEN } + eveningTasks.count { it.status == TaskStatus.OPEN }
-                                Routes.UPCOMING -> upcomingTasks.size
-                                Routes.SOMEDAY -> somedayTasks.size
-                                else -> 0
-                            }
-                            AnimatedDrawerItem(
-                                label = destination.label,
-                                icon = destination.icon,
-                                iconTint = if (isEInk) MaterialTheme.colorScheme.primary else destination.tint,
-                                selected = selected,
-                                badgeCount = badgeCount,
-                                onClick = {
-                                    if (currentRoute != destination.route) {
-                                        navigateToTopLevel(destination.route)
-                                    } else {
-                                        scope.launch { drawerState.close() }
-                                    }
+                    item(key = "drawer_primary_lists", contentType = "primary_lists") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    drawerListsBounds = coords.boundsInRoot()
                                 }
-                            )
-                        }
-                    }
-
-                    AnimatedDrawerItem(
-                        label = trashDestination.label,
-                        icon = trashDestination.icon,
-                        iconTint = if (isEInk) MaterialTheme.colorScheme.primary else trashDestination.tint,
-                        selected = currentRoute == trashDestination.route,
-                        badgeCount = trashedTasks.size,
-                        onClick = {
-                            if (currentRoute != trashDestination.route) {
-                                navigateToTopLevel(trashDestination.route)
-                            } else {
-                                scope.launch { drawerState.close() }
-                            }
-                        }
-                    )
-
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-
-                    AnimatedDrawerItem(
-                        label = "Focus Timer",
-                        icon = TaskMasterIcons.Timer,
-                        iconTint = Things3Blue,
-                        selected = false,
-                        badgeCount = 0,
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            openFocusTimerWithGuideCheck(null, null)
-                        }
-                    )
-
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                drawerAreasHeaderBounds = coords.boundsInRoot()
-                            }
-                            .padding(horizontal = 20.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Areas & Projects",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Row {
-                            TextButton(onClick = { showNewAreaDialog = true }) {
-                                Icon(TaskMasterIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text("Area")
-                            }
-                            TextButton(onClick = { showNewProjectDialog = true }) {
-                                Icon(TaskMasterIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text("Project")
-                            }
-                        }
-                    }
-
-                    // Cross-area Project drag-and-drop state inside drawer (container-level Initial pass)
-                    val drawerFeedback = LocalFeedbackManager.current
-                    val drawerHandleZonePx = with(LocalDensity.current) { 56.dp.toPx() }
-                    var draggedProjectDeltaY by remember { mutableFloatStateOf(0f) }
-                    var draggedStartCenterY by remember { mutableFloatStateOf(0f) }
-                    val areaBounds = remember { mutableStateMapOf<Long, Rect>() }
-                    val projectBounds = remember { mutableStateMapOf<Long, Rect>() }
-                    var standaloneDropBounds by remember { mutableStateOf<Rect?>(null) }
-
-                    val liveAreaIds = remember(areas) { areas.map { it.id }.toSet() }
-                    val liveProjectIds = remember(projects) { projects.map { it.id }.toSet() }
-
-                    LaunchedEffect(liveAreaIds) {
-                        areaBounds.keys.retainAll(liveAreaIds)
-                    }
-                    LaunchedEffect(liveProjectIds) {
-                        projectBounds.keys.retainAll(liveProjectIds)
-                    }
-
-                    val livePointerY = draggedStartCenterY + draggedProjectDeltaY
-                    val hoveredAreaId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, areaBounds.toMap(), projectBounds.toMap(), liveAreaIds, liveProjectIds) {
-                        val active = draggedDrawerProject ?: return@remember null
-                        areaBounds.entries.firstOrNull { (aid, rect) -> aid in liveAreaIds && livePointerY in rect.top..rect.bottom }?.key
-                            ?: projectBounds.entries.firstOrNull { (pid, rect) ->
-                                pid in liveProjectIds && pid != active.id && livePointerY in rect.top..rect.bottom
-                            }?.let { (pid, _) -> projects.find { it.id == pid }?.areaId?.takeIf { it in liveAreaIds } }
-                    }
-                    val hoveredProjectId: Long? = remember(draggedDrawerProject, draggedProjectDeltaY, projectBounds.toMap(), liveProjectIds) {
-                        val active = draggedDrawerProject ?: return@remember null
-                        projectBounds.entries.firstOrNull { (pid, rect) ->
-                            pid in liveProjectIds && pid != active.id && livePointerY in rect.top..rect.bottom
-                        }?.key
-                    }
-                    val hoveringStandalone = remember(draggedDrawerProject, draggedProjectDeltaY, standaloneDropBounds) {
-                        val active = draggedDrawerProject ?: return@remember false
-                        val bounds = standaloneDropBounds ?: return@remember false
-                        active.areaId != null && livePointerY in bounds.top..bounds.bottom
-                    }
-
-                    fun finishProjectDrag() {
-                        val active = draggedDrawerProject ?: return
-                        val y = draggedStartCenterY + draggedProjectDeltaY
-                        val hitProjectEntry = projectBounds.entries.firstOrNull { (pid, rect) ->
-                            pid in liveProjectIds && pid != active.id && y in rect.top..rect.bottom
-                        }
-                        val hitAreaId = areaBounds.entries.firstOrNull { (aid, rect) ->
-                            aid in liveAreaIds && y in rect.top..rect.bottom
-                        }?.key
-                        val hitStandalone = standaloneDropBounds?.let { y in it.top..it.bottom } == true
-
-                        when {
-                            hitAreaId != null && hitAreaId != active.areaId -> {
-                                viewModel.moveProjectToArea(active, hitAreaId)
-                            }
-                            hitProjectEntry != null -> {
-                                val targetProj = projects.find { it.id == hitProjectEntry.key }
-                                if (targetProj != null) {
-                                    if (targetProj.areaId != active.areaId) {
-                                        val safeAreaId = targetProj.areaId?.takeIf { it in liveAreaIds }
-                                        if (targetProj.areaId == null || safeAreaId != null) {
-                                            viewModel.moveProjectToArea(active, safeAreaId)
-                                        }
-                                    } else {
-                                        val siblings = projects.filter { it.areaId == active.areaId }.toMutableList()
-                                        val fromIdx = siblings.indexOfFirst { it.id == active.id }
-                                        val toIdx = siblings.indexOfFirst { it.id == targetProj.id }
-                                        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
-                                            val moved = siblings.removeAt(fromIdx)
-                                            siblings.add(toIdx, moved)
-                                            viewModel.reorderProjects(siblings)
-                                        }
-                                    }
+                        ) {
+                            primaryDrawerDestinations.forEach { destination ->
+                                val selected = currentRoute == destination.route
+                                val badgeCount = when (destination.route) {
+                                    Routes.INBOX -> inboxTasks.size
+                                    Routes.TODAY -> todayTasks.count { it.status == TaskStatus.OPEN } + eveningTasks.count { it.status == TaskStatus.OPEN }
+                                    Routes.UPCOMING -> upcomingTasks.size
+                                    Routes.SOMEDAY -> somedayTasks.size
+                                    else -> 0
                                 }
-                            }
-                            hitStandalone && active.areaId != null -> {
-                                viewModel.moveProjectToArea(active, null)
-                            }
-                        }
-                        draggedDrawerProject = null
-                        draggedProjectDeltaY = 0f
-                    }
-
-                    if (draggedDrawerProject != null) {
-                        Text(
-                            text = "Drop on an Area to move, or on a Project to reorder",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .containerVerticalDragToReorder(
-                                enabled = projects.isNotEmpty(),
-                                findItemAt = { pos ->
-                                    val hit = projects.firstOrNull { proj ->
-                                        projectBounds[proj.id]?.containsPoint(pos) == true
-                                    } ?: return@containerVerticalDragToReorder null
-                                    val rect = projectBounds[hit.id]!!
-                                    DragHit(
-                                        id = hit.id,
-                                        isDirectHandle = pos.x >= rect.right - drawerHandleZonePx
-                                    )
-                                },
-                                onDragStart = { id, _ ->
-                                    val proj = projects.find { it.id == id } ?: return@containerVerticalDragToReorder
-                                    drawerFeedback.playCue(SoundCue.DRAG_PICKUP)
-                                    draggedDrawerProject = proj
-                                    draggedProjectDeltaY = 0f
-                                    draggedStartCenterY = projectBounds[proj.id]?.center?.y ?: 0f
-                                },
-                                onDrag = { deltaY, _ ->
-                                    draggedProjectDeltaY += deltaY
-                                },
-                                onDragEnd = { finishProjectDrag() },
-                                onDragCancel = {
-                                    draggedDrawerProject = null
-                                    draggedProjectDeltaY = 0f
-                                }
-                            )
-                    ) {
-                        areas.forEach { area ->
-                            val isAreaSelected = currentRoute == Routes.AREA && currentAreaId == area.id
-                            val isDropTarget = draggedDrawerProject != null && hoveredAreaId == area.id && draggedDrawerProject?.areaId != area.id
-                            val areaTint = if (isEInk) MaterialTheme.colorScheme.primary else area.resolvedColor()
-                            Surface(
-                                color = if (isDropTarget) areaTint.copy(alpha = 0.12f) else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = if (isDropTarget) 8.dp else 0.dp)
-                                    .onGloballyPositioned { coords ->
-                                        areaBounds[area.id] = coords.boundsInParent()
-                                    }
-                            ) {
                                 AnimatedDrawerItem(
-                                    label = area.title,
-                                    icon = TaskMasterIcons.Folder,
-                                    emoji = area.iconName,
-                                    iconTint = areaTint,
-                                    selected = isAreaSelected,
-                                    badgeCount = allTasks.count { it.areaId == area.id && it.status == TaskStatus.OPEN },
-                                    trailingHint = if (isDropTarget) "Drop here" else null,
-                                    onClick = { navigateToRoute(Routes.area(area.id)) }
+                                    label = destination.label,
+                                    icon = destination.icon,
+                                    iconTint = if (isEInk) MaterialTheme.colorScheme.primary else destination.tint,
+                                    selected = selected,
+                                    badgeCount = badgeCount,
+                                    onClick = {
+                                        if (currentRoute != destination.route) {
+                                            navigateToTopLevel(destination.route)
+                                        } else {
+                                            scope.launch { drawerState.close() }
+                                        }
+                                    }
                                 )
                             }
-                            projects.filter { it.areaId == area.id }.forEach { project ->
-                                val isProjectSelected = currentRoute == Routes.PROJECT && currentProjectId == project.id
-                                val isDraggingThis = draggedDrawerProject?.id == project.id
-                                val isHoveredSibling = draggedDrawerProject != null && hoveredProjectId == project.id && draggedDrawerProject?.areaId == project.areaId
-                                val projTint = if (isEInk) MaterialTheme.colorScheme.primary else project.resolvedColor()
+                        }
+                    }
+
+                    item(key = "drawer_trash", contentType = "trash") {
+                        AnimatedDrawerItem(
+                            label = trashDestination.label,
+                            icon = trashDestination.icon,
+                            iconTint = if (isEInk) MaterialTheme.colorScheme.primary else trashDestination.tint,
+                            selected = currentRoute == trashDestination.route,
+                            badgeCount = trashedTasks.size,
+                            onClick = {
+                                if (currentRoute != trashDestination.route) {
+                                    navigateToTopLevel(trashDestination.route)
+                                } else {
+                                    scope.launch { drawerState.close() }
+                                }
+                            }
+                        )
+                    }
+
+                    item(key = "drawer_focus_timer", contentType = "focus_timer") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                            AnimatedDrawerItem(
+                                label = "Focus Timer",
+                                icon = TaskMasterIcons.Timer,
+                                iconTint = Things3Blue,
+                                selected = false,
+                                badgeCount = 0,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    openFocusTimerWithGuideCheck(null, null)
+                                }
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                        }
+                    }
+
+                    item(key = "drawer_areas_header", contentType = "areas_header") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    drawerAreasHeaderBounds = coords.boundsInRoot()
+                                }
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Areas & Projects",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Row {
+                                TextButton(onClick = { showNewAreaDialog = true }) {
+                                    Icon(TaskMasterIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text("Area")
+                                }
+                                TextButton(onClick = { showNewProjectDialog = true }) {
+                                    Icon(TaskMasterIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text("Project")
+                                }
+                            }
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = activeDrawerRows,
+                        key = { _, row -> row.key },
+                        contentType = { _, row ->
+                            when (row) {
+                                is DrawerStreamRow.AreaRow -> "area"
+                                DrawerStreamRow.StandaloneDivider -> "standalone_divider"
+                                is DrawerStreamRow.ProjectRow -> "project"
+                            }
+                        }
+                    ) { index, row ->
+                        when (row) {
+                            is DrawerStreamRow.AreaRow -> {
+                                val area = row.area
+                                val isAreaSelected = currentRoute == Routes.AREA && currentAreaId == area.id
+                                val areaTint = if (isEInk) MaterialTheme.colorScheme.primary else area.resolvedColor()
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .zIndex(if (isDraggingThis) 20f else 0f)
-                                        .onGloballyPositioned { coords ->
-                                            projectBounds[project.id] = coords.boundsInParent()
-                                        }
-                                ) {
-                                    Surface(
-                                        color = when {
-                                            isDraggingThis -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                            isHoveredSibling -> projTint.copy(alpha = 0.08f)
-                                            else -> Color.Transparent
-                                        },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = if (isDraggingThis) 8.dp else 0.dp)
-                                            .graphicsLayer {
-                                                translationY = if (isDraggingThis) draggedProjectDeltaY else 0f
-                                                scaleX = if (isDraggingThis) 1.015f else 1f
-                                                scaleY = if (isDraggingThis) 1.015f else 1f
-                                            }
-                                    ) {
-                                        AnimatedDrawerItem(
-                                            label = project.title,
-                                            icon = TaskMasterIcons.ViewAgenda,
-                                            emoji = project.iconName,
-                                            iconTint = projTint,
-                                            selected = isProjectSelected && !isDraggingThis,
-                                            badgeCount = allTasks.count { it.projectId == project.id && it.status == TaskStatus.OPEN },
-                                            showDragHandle = true,
-                                            indent = true,
-                                            onClick = { navigateToRoute(Routes.project(project.id)) }
+                                        .animateItem(
+                                            fadeInSpec = TaskMasterMotion.emphasizedTween(200),
+                                            placementSpec = TaskMasterMotion.ItemPlacementSpring,
+                                            fadeOutSpec = TaskMasterMotion.emphasizedTween(160)
                                         )
-                                    }
+                                ) {
+                                    AnimatedDrawerItem(
+                                        label = area.title,
+                                        icon = TaskMasterIcons.Folder,
+                                        emoji = area.iconName,
+                                        iconTint = areaTint,
+                                        selected = isAreaSelected,
+                                        badgeCount = allTasks.count { it.areaId == area.id && it.status == TaskStatus.OPEN },
+                                        onClick = { navigateToRoute(Routes.area(area.id)) }
+                                    )
                                 }
                             }
-                        }
-
-                        val standaloneProjects = projects.filter { it.areaId == null }
-                        if (draggedDrawerProject != null && draggedDrawerProject?.areaId != null) {
-                            Surface(
-                                color = if (hoveringStandalone) Things3Blue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                                    .onGloballyPositioned { coords ->
-                                        standaloneDropBounds = coords.boundsInParent()
-                                    }
-                            ) {
-                                Text(
-                                    text = "Drop here to move out of Area",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (hoveringStandalone) Things3Blue else MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
-                            }
-                        }
-
-                        standaloneProjects.forEach { project ->
-                            val isProjectSelected = currentRoute == Routes.PROJECT && currentProjectId == project.id
-                            val isDraggingThis = draggedDrawerProject?.id == project.id
-                            val isHoveredSibling = draggedDrawerProject != null && hoveredProjectId == project.id && draggedDrawerProject?.areaId == null
-                            val projTint = if (isEInk) MaterialTheme.colorScheme.primary else project.resolvedColor()
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .zIndex(if (isDraggingThis) 20f else 0f)
-                                    .onGloballyPositioned { coords ->
-                                        projectBounds[project.id] = coords.boundsInParent()
-                                    }
-                            ) {
-                                Surface(
-                                    color = when {
-                                        isDraggingThis -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                        isHoveredSibling -> projTint.copy(alpha = 0.08f)
-                                        else -> Color.Transparent
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
+                            DrawerStreamRow.StandaloneDivider -> {
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = if (isDraggingThis) 8.dp else 0.dp)
+                                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                                        .animateItem(
+                                            fadeInSpec = TaskMasterMotion.emphasizedTween(200),
+                                            placementSpec = TaskMasterMotion.ItemPlacementSpring,
+                                            fadeOutSpec = TaskMasterMotion.emphasizedTween(160)
+                                        )
+                                ) {
+                                    HorizontalDivider()
+                                }
+                            }
+                            is DrawerStreamRow.ProjectRow -> {
+                                val project = row.project
+                                val isProjectSelected = currentRoute == Routes.PROJECT && currentProjectId == project.id
+                                val isDraggingThis = draggedDrawerProjectId == project.id
+                                val projTint = if (isEInk) MaterialTheme.colorScheme.primary else project.resolvedColor()
+                                val isUnderArea = remember(activeDrawerRows, index) {
+                                    var currentArea: Long? = null
+                                    for (i in 0 until index) {
+                                        when (val prev = activeDrawerRows[i]) {
+                                            is DrawerStreamRow.AreaRow -> currentArea = prev.area.id
+                                            DrawerStreamRow.StandaloneDivider -> currentArea = null
+                                            is DrawerStreamRow.ProjectRow -> Unit
+                                        }
+                                    }
+                                    currentArea != null
+                                }
+                                val placementModifier = if (isDraggingThis) {
+                                    Modifier
+                                } else {
+                                    Modifier.animateItem(
+                                        fadeInSpec = TaskMasterMotion.emphasizedTween(200),
+                                        placementSpec = TaskMasterMotion.ItemPlacementSpring,
+                                        fadeOutSpec = TaskMasterMotion.emphasizedTween(160)
+                                    )
+                                }
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDraggingThis) 1.02f else 1f,
+                                    animationSpec = TaskMasterMotion.emphasizedTween(140),
+                                    label = "drawerProjectDragScale"
+                                )
+                                Box(
+                                    modifier = placementModifier
+                                        .fillMaxWidth()
+                                        .zIndex(if (isDraggingThis) 20f else 0f)
                                         .graphicsLayer {
-                                            translationY = if (isDraggingThis) draggedProjectDeltaY else 0f
-                                            scaleX = if (isDraggingThis) 1.015f else 1f
-                                            scaleY = if (isDraggingThis) 1.015f else 1f
+                                            translationY = if (isDraggingThis) draggedProjectOffsetY else 0f
+                                            scaleX = dragScale
+                                            scaleY = dragScale
                                         }
                                 ) {
                                     AnimatedDrawerItem(
@@ -780,8 +797,10 @@ fun AppNavigation(
                                         emoji = project.iconName,
                                         iconTint = projTint,
                                         selected = isProjectSelected && !isDraggingThis,
+                                        isDragging = isDraggingThis,
                                         badgeCount = allTasks.count { it.projectId == project.id && it.status == TaskStatus.OPEN },
                                         showDragHandle = true,
+                                        indent = isUnderArea,
                                         onClick = { navigateToRoute(Routes.project(project.id)) }
                                     )
                                 }
@@ -789,28 +808,38 @@ fun AppNavigation(
                         }
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                    item(key = "drawer_bottom_actions", contentType = "bottom_actions") {
+                        val hasBottomStandalone = areas.isEmpty() ||
+                            activeDrawerRows.dropWhile { it != DrawerStreamRow.StandaloneDivider }
+                                .drop(1)
+                                .any { it is DrawerStreamRow.ProjectRow }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (hasBottomStandalone) {
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                            }
 
-                    AnimatedDrawerItem(
-                        label = "Manage Tags",
-                        icon = TaskMasterIcons.Tag,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        selected = currentRoute == Routes.MANAGE_TAGS || currentRoute == Routes.TAG,
-                        badgeCount = tags.size,
-                        onClick = { navigateToRoute(Routes.MANAGE_TAGS) }
-                    )
+                            AnimatedDrawerItem(
+                                label = "Manage Tags",
+                                icon = TaskMasterIcons.Tag,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                selected = currentRoute == Routes.MANAGE_TAGS || currentRoute == Routes.TAG,
+                                badgeCount = tags.size,
+                                onClick = { navigateToRoute(Routes.MANAGE_TAGS) }
+                            )
 
-                    AnimatedDrawerItem(
-                        label = "Settings",
-                        icon = TaskMasterIcons.Settings,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        selected = showSettingsOverlay,
-                        badgeCount = 0,
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            showSettingsOverlay = true
+                            AnimatedDrawerItem(
+                                label = "Settings",
+                                icon = TaskMasterIcons.Settings,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                selected = showSettingsOverlay,
+                                badgeCount = 0,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    showSettingsOverlay = true
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -1264,77 +1293,114 @@ private fun AnimatedDrawerItem(
     trailingHint: String? = null,
     showDragHandle: Boolean = false,
     indent: Boolean = false,
+    isDragging: Boolean = false,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val isEInk = LocalIsEInkTheme.current
     val iconScale by animateFloatAsState(
         targetValue = if (selected) 1.14f else 1f,
         animationSpec = TaskMasterMotion.BouncySpringFloat,
         label = "drawerIconScale"
     )
-    NavigationDrawerItem(
-        label = { Text(label) },
-        icon = {
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    scaleX = iconScale
-                    scaleY = iconScale
-                }
-            ) {
-                EntityGlyph(
-                    emoji = emoji,
-                    fallbackIcon = icon,
-                    tint = iconTint,
-                    size = 20.dp
-                )
-            }
+    val startPadding by animateDpAsState(
+        targetValue = if (indent) 28.dp else 12.dp,
+        animationSpec = TaskMasterMotion.emphasizedTween(180),
+        label = "drawerItemIndent"
+    )
+    Surface(
+        color = if (isDragging) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            Color.Transparent
         },
-        badge = when {
-            trailingHint != null -> {
-                {
-                    Text(
-                        text = trailingHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = iconTint
-                    )
-                }
-            }
-            showDragHandle || badgeCount > 0 -> {
-                {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (badgeCount > 0) {
-                            Text(
-                                text = badgeCount.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                        if (showDragHandle) {
-                            Icon(
-                                imageVector = TaskMasterIcons.DragHandle,
-                                contentDescription = "Drag to move or reorder project",
-                                tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            else -> null
-        },
-        selected = selected,
-        interactionSource = interactionSource,
-        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = if (isDragging && !isEInk) 4.dp else 0.dp,
         modifier = Modifier
             .padding(
-                start = if (indent) 28.dp else 12.dp,
+                start = startPadding,
                 end = 12.dp,
                 top = 1.dp,
                 bottom = 1.dp
             )
             .pressScale(interactionSource, pressedScale = 0.96f)
-    )
+    ) {
+        NavigationDrawerItem(
+            label = { Text(label) },
+            shape = RoundedCornerShape(14.dp),
+            colors = NavigationDrawerItemDefaults.colors(
+                unselectedContainerColor = Color.Transparent
+            ),
+            icon = {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+                ) {
+                    EntityGlyph(
+                        emoji = emoji,
+                        fallbackIcon = icon,
+                        tint = iconTint,
+                        size = 20.dp
+                    )
+                }
+            },
+            badge = when {
+                trailingHint != null -> {
+                    {
+                        Text(
+                            text = trailingHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iconTint
+                        )
+                    }
+                }
+                showDragHandle || badgeCount > 0 -> {
+                    {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (badgeCount > 0) {
+                                Text(
+                                    text = badgeCount.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            if (showDragHandle) {
+                                Icon(
+                                    imageVector = TaskMasterIcons.DragHandle,
+                                    contentDescription = "Drag to move or reorder project",
+                                    tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> null
+            },
+            selected = selected,
+            interactionSource = interactionSource,
+            onClick = onClick
+        )
+    }
+}
+
+private sealed interface DrawerStreamRow {
+    val key: String
+
+    data class AreaRow(val area: Area) : DrawerStreamRow {
+        override val key: String get() = "drawer_area_${area.id}"
+    }
+
+    data object StandaloneDivider : DrawerStreamRow {
+        override val key: String get() = "drawer_standalone_divider"
+    }
+
+    data class ProjectRow(val project: Project) : DrawerStreamRow {
+        override val key: String get() = "drawer_project_${project.id}"
+    }
 }

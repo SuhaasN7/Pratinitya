@@ -58,6 +58,16 @@ fun UpcomingScreen(
         canReorderPair = { a, b ->
             a.isCompleted == b.isCompleted && a.scheduledTimeMinutes == b.scheduledTimeMinutes
         },
+        onMoveTaskToSection = { task, targetSectionId, orderedTasksInTarget ->
+            val targetEpochDay = targetSectionId.removePrefix("upcoming_day_").toLongOrNull()
+            if (targetEpochDay != null) {
+                viewModel.moveTaskToDateAndReorder(
+                    task = task,
+                    targetEpochDay = targetEpochDay,
+                    orderedTasksInTargetSection = orderedTasksInTarget
+                )
+            }
+        },
         onBulkMoveToToday = viewModel::bulkMoveToToday,
         onBulkScheduleDate = viewModel::bulkScheduleToDate,
         onBulkMoveToSomeday = viewModel::bulkMoveToSomeday,
