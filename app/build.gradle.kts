@@ -9,7 +9,7 @@ plugins {
 }
 
 android {
-    namespace = "com.suhaas.taskmaster"
+    namespace = "com.suhaas.pratinitya"
     compileSdk = 35
 
     defaultConfig {
