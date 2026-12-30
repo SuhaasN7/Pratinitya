@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.suhaas.pratinitya.MainActivity
@@ -42,6 +43,17 @@ class ReminderReceiver : BroadcastReceiver() {
         val fallbackTitle = intent.getStringExtra(EXTRA_TASK_TITLE) ?: "Task Reminder"
         val fallbackNotes = intent.getStringExtra(EXTRA_TASK_NOTES).orEmpty()
 
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Pratinitya:ReminderWakeLock"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(10_000L)
+            }
+        }.getOrNull()
+
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -62,19 +74,29 @@ class ReminderReceiver : BroadcastReceiver() {
                         var shouldNotify = true
 
                         if (reminderId > 0L) {
-                            val reminder = repository.getReminderById(reminderId)
-                            if (reminder == null || !reminder.isEnabled) {
-                                shouldNotify = false
-                            } else {
-                                repository.markReminderTriggered(reminderId)
-                                resolvedTaskId = reminder.taskId
-                                val task = repository.getTaskSnapshot(reminder.taskId)
-                                if (task == null || task.status != TaskStatus.OPEN || task.isDeleted) {
+                            try {
+                                val reminder = repository.getReminderById(reminderId)
+                                val nowMillis = clockProvider.nowMillis()
+                                if (reminder == null || !reminder.isEnabled || reminder.isTriggered) {
+                                    shouldNotify = false
+                                } else if (reminder.triggerAtMillis > nowMillis + 60_000L) {
+                                    // Stale alarm from an earlier schedule after reminder was moved later.
+                                    shouldNotify = false
+                                } else if (!repository.claimReminderIfUntriggered(reminderId)) {
                                     shouldNotify = false
                                 } else {
-                                    resolvedTitle = task.title
-                                    resolvedNotes = task.notes
+                                    resolvedTaskId = reminder.taskId
+                                    val task = repository.getTaskSnapshot(reminder.taskId)
+                                    if (task == null || task.status != TaskStatus.OPEN || task.isDeleted) {
+                                        shouldNotify = false
+                                    } else {
+                                        resolvedTitle = task.title
+                                        resolvedNotes = task.notes
+                                    }
                                 }
+                            } catch (_: Exception) {
+                                // Cold-start DB hiccup: fall back to intent extras so the alert still fires.
+                                shouldNotify = true
                             }
                         }
 
@@ -90,6 +112,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     }
                 }
             } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 pendingResult.finish()
             }
         }
@@ -141,15 +164,16 @@ class ReminderReceiver : BroadcastReceiver() {
         fallbackNotes: String
     ) {
         if (reminderId > 0L) {
-            val newTrigger = System.currentTimeMillis() + delayMillis
-            val updated = repository.snoozeReminder(reminderId, newTrigger)
-            if (updated != null) {
-                val task = repository.getTaskSnapshot(updated.taskId)
-                if (task == null || (task.status == TaskStatus.OPEN && !task.isDeleted)) {
+            val existing = repository.getReminderById(reminderId)
+            val task = existing?.let { repository.getTaskSnapshot(it.taskId) }
+            if (existing != null && task != null && task.status == TaskStatus.OPEN && !task.isDeleted) {
+                val newTrigger = System.currentTimeMillis() + delayMillis
+                val updated = repository.snoozeReminder(reminderId, newTrigger)
+                if (updated != null) {
                     reminderScheduler.scheduleReminder(
                         reminderId = updated.id,
-                        taskTitle = task?.title ?: fallbackTitle,
-                        taskNotes = task?.notes ?: fallbackNotes,
+                        taskTitle = task.title.ifBlank { fallbackTitle },
+                        taskNotes = task.notes.ifBlank { fallbackNotes },
                         triggerAtMillis = newTrigger
                     )
                 }
@@ -164,6 +188,8 @@ class ReminderReceiver : BroadcastReceiver() {
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_TASK_TITLE = "extra_task_title"
         const val EXTRA_TASK_NOTES = "extra_task_notes"
+
+        const val ACTION_REMINDER_TRIGGER = "com.suhaas.pratinitya.action.REMINDER_TRIGGER"
 
         const val ACTION_COMPLETE = "com.suhaas.pratinitya.action.REMINDER_COMPLETE"
         const val ACTION_SNOOZE_15M = "com.suhaas.pratinitya.action.REMINDER_SNOOZE_15M"

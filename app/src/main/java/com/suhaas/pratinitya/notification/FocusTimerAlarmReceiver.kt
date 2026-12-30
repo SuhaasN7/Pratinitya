@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import com.suhaas.pratinitya.audio.FeedbackManager
 import com.suhaas.pratinitya.audio.SoundCue
 import com.suhaas.pratinitya.data.repository.TaskRepository
@@ -42,6 +43,17 @@ class FocusTimerAlarmReceiver : BroadcastReceiver() {
         if (sessionId <= 0L) return
         val hintTitle = intent.getStringExtra(EXTRA_TASK_TITLE)
 
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Pratinitya:FocusTimerWakeLock"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(10_000L)
+            }
+        }.getOrNull()
+
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -63,6 +75,7 @@ class FocusTimerAlarmReceiver : BroadcastReceiver() {
                 FocusTimerService.postCompletionAlert(context, completed, resolvedTitle)
                 context.stopService(Intent(context, FocusTimerService::class.java))
             } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 pendingResult.finish()
             }
         }

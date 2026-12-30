@@ -60,19 +60,19 @@ class ReorderAndStatsTest {
     fun reorderTasks_persistsCustomOrderAcrossPriorities() = runTest {
         val taskDao = FakeTaskDao(
             listOf(
-                TaskEntity(id = 1L, title = "High task", priority = Priority.HIGH.level, scheduleBucket = ScheduleBucket.INBOX),
-                TaskEntity(id = 2L, title = "Normal task", priority = Priority.NONE.level, scheduleBucket = ScheduleBucket.INBOX),
-                TaskEntity(id = 3L, title = "Low task", priority = Priority.LOW.level, scheduleBucket = ScheduleBucket.INBOX)
+                TaskEntity(id = 1L, title = "High task", priority = Priority.HIGH.level, scheduleBucket = ScheduleBucket.INBOX, createdAt = 100L),
+                TaskEntity(id = 2L, title = "Normal task", priority = Priority.NONE.level, scheduleBucket = ScheduleBucket.INBOX, createdAt = 200L),
+                TaskEntity(id = 3L, title = "Low task", priority = Priority.LOW.level, scheduleBucket = ScheduleBucket.INBOX, createdAt = 300L)
             )
         )
         val repository = createTestRepository(taskDao = taskDao)
 
-        // Default order sorts by priority desc: High (1), Low (3), Normal (2)
+        // Default order appends by sortOrder ASC then createdAt ASC: [1, 2, 3]
         val initial = repository.getTasks().first()
-        assertEquals(listOf(1L, 3L, 2L), initial.map { it.id })
+        assertEquals(listOf(1L, 2L, 3L), initial.map { it.id })
 
         // Drag Normal task to the top -> [2, 1, 3]
-        val reorderedInput = listOf(initial[2], initial[0], initial[1])
+        val reorderedInput = listOf(initial[1], initial[0], initial[2])
         repository.reorderTasks(reorderedInput)
 
         val afterReorder = repository.getTasks().first()

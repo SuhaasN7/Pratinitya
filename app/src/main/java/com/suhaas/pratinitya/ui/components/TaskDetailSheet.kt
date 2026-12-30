@@ -864,7 +864,8 @@ fun TaskDetailSheet(
                                     commitTaskUpdate(
                                         task.copy(
                                             scheduleBucket = ScheduleBucket.TODAY,
-                                            scheduledDateEpochDay = todayDay
+                                            scheduledDateEpochDay = todayDay,
+                                            endDateEpochDay = task.endDateEpochDay?.let { maxOf(it, todayDay) }
                                         )
                                     )
                                 }
@@ -1761,8 +1762,14 @@ fun TaskDetailSheet(
             onConfirm = { hour, minute ->
                 val todayDay = LocalDate.now().toEpochDay()
                 val startMins = hour * 60 + minute
-                val nextScheduledDay = task.scheduledDateEpochDay ?: todayDay
-                val nextBucket = if (task.scheduledDateEpochDay == null) ScheduleBucket.TODAY else task.scheduleBucket
+                val nowTime = LocalTime.now()
+                val nowMins = nowTime.hour * 60 + nowTime.minute
+                val nextScheduledDay = task.scheduledDateEpochDay ?: if (startMins <= nowMins) todayDay + 1L else todayDay
+                val nextBucket = if (task.scheduledDateEpochDay == null) {
+                    if (nextScheduledDay > todayDay) ScheduleBucket.SCHEDULED else ScheduleBucket.TODAY
+                } else {
+                    task.scheduleBucket
+                }
                 val nextEndDay = if (task.endTimeMinutes != null &&
                     (task.endDateEpochDay == null || task.endDateEpochDay == nextScheduledDay) &&
                     task.endTimeMinutes < startMins

@@ -119,6 +119,72 @@ class RecurrenceAndDatabaseTest {
     }
 
     @Test
+    fun fixedSchedule_weeklyRespectsSundayWeekStart() {
+        val rule = RecurrenceRule(
+            mode = RecurrenceMode.FIXED_SCHEDULE,
+            frequency = RecurrenceFrequency.WEEKLY,
+            interval = 2,
+            daysOfWeek = setOf(DayOfWeek.SUNDAY, DayOfWeek.WEDNESDAY)
+        )
+        val sunday = LocalDate.of(2026, 12, 6) // Sunday
+        val next = RecurrenceCalculator.nextOccurrenceDate(
+            rule = rule,
+            scheduledDate = sunday,
+            completionDate = sunday,
+            weekStartDay = DayOfWeek.SUNDAY
+        )
+        // With Sunday start-of-week, Wednesday Dec 9 is later in the SAME week
+        assertEquals(LocalDate.of(2026, 12, 9), next)
+    }
+
+    @Test
+    fun fixedSchedule_overdueMonthlyCatchupPreservesOriginalDayOfMonth() {
+        val rule = RecurrenceRule(
+            mode = RecurrenceMode.FIXED_SCHEDULE,
+            frequency = RecurrenceFrequency.MONTHLY,
+            interval = 1,
+            dayOfMonth = null
+        )
+        val jan31 = LocalDate.of(2026, 1, 31)
+        val completedMar10 = LocalDate.of(2026, 3, 10)
+        val next = RecurrenceCalculator.nextOccurrenceDate(
+            rule = rule,
+            scheduledDate = jan31,
+            completionDate = completedMar10
+        )
+        // Must pin original anchor day (31) across Feb 28 instead of drifting to Mar 28
+        assertEquals(LocalDate.of(2026, 3, 31), next)
+    }
+
+    @Test
+    fun totalTrackedSeconds_excludesCanceledSessions() {
+        val task = Task(
+            id = 1L,
+            title = "Study",
+            timeSessions = listOf(
+                TimeSession(id = 1L, taskId = 1L, mode = TimeTrackingMode.FOCUS_TIMER, phase = FocusPhase.FOCUS, status = TimeSessionStatus.COMPLETED, startedAtMillis = 100L, elapsedSeconds = 1500),
+                TimeSession(id = 2L, taskId = 1L, mode = TimeTrackingMode.FOCUS_TIMER, phase = FocusPhase.FOCUS, status = TimeSessionStatus.CANCELED, startedAtMillis = 200L, elapsedSeconds = 600)
+            )
+        )
+        assertEquals(1500, task.totalTrackedSeconds)
+    }
+
+    @Test
+    fun nlpTimeOnly_marksImplicitTimeDateSoFutureSelectionIsPreserved() {
+        val parsed = com.suhaas.pratinitya.domain.nlp.TaskNaturalLanguageParser.parse(
+            input = "Gym 7am",
+            today = LocalDate.of(2026, 12, 30)
+        )
+        assertTrue(parsed.isImplicitTimeDate)
+
+        val explicitParsed = com.suhaas.pratinitya.domain.nlp.TaskNaturalLanguageParser.parse(
+            input = "Gym tomorrow 7am",
+            today = LocalDate.of(2026, 12, 30)
+        )
+        assertFalse(explicitParsed.isImplicitTimeDate)
+    }
+
+    @Test
     fun completingRecurringTask_createsNextOccurrenceWithResetSubtasks() = runBlocking {
         val taskDao = FakeTaskDao()
         val subtaskDao = FakeSubtaskDao()

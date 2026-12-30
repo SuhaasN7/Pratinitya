@@ -43,6 +43,7 @@ data class ParsedTaskInput(
     val recurrenceRule: RecurrenceRule? = null,
     val reminderOffsetMinutesBefore: Int? = null,
     val reminderRelativeFromNowMinutes: Int? = null,
+    val isImplicitTimeDate: Boolean = false,
     val spans: List<ParsedTokenSpan> = emptyList()
 ) {
     val hasMatches: Boolean
@@ -449,10 +450,13 @@ object TaskNaturalLanguageParser {
             }
         }
 
-        // If user specified a time (e.g. "Call Sam at 5pm") without a date, schedule for Today.
+        // If user specified a time (e.g. "Call Sam at 5pm") without a date, schedule for Today
+        // (marked implicit so a pre-selected future date like Tomorrow / Upcoming is preserved).
+        var isImplicitTimeDate = false
         if (scheduledTimeMinutes != null && scheduleBucket == null && scheduledDateEpochDay == null) {
             scheduleBucket = ScheduleBucket.TODAY
             scheduledDateEpochDay = today.toEpochDay()
+            isImplicitTimeDate = true
         }
 
         // If recurring weekly days were set without an explicit schedule date, anchor to next matching weekday.
@@ -486,6 +490,7 @@ object TaskNaturalLanguageParser {
             recurrenceRule = recurrenceRule,
             reminderOffsetMinutesBefore = reminderOffsetBefore,
             reminderRelativeFromNowMinutes = reminderRelativeFromNow,
+            isImplicitTimeDate = isImplicitTimeDate,
             spans = sortedSpans
         )
     }

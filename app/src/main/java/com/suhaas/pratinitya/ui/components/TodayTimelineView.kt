@@ -195,7 +195,7 @@ fun TodayTimelineContent(
         }
     }
 
-    val loadSummary = remember(snapshot.totalPlannedMinutes, snapshot.unscheduledTasks.size) {
+    val loadSummary = remember(snapshot.totalPlannedMinutes, snapshot.unscheduledTasks) {
         buildList {
             if (snapshot.totalPlannedMinutes > 0) {
                 add("${TodayTimelineEngine.formatDurationShort(snapshot.totalPlannedMinutes)} planned")

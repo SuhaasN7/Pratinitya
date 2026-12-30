@@ -36,9 +36,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -143,16 +146,19 @@ fun SwipeableTaskRow(
     // ModalNavigationDrawer can open smoothly when swiping right starting on any task card.
     val swipeOffsetX = remember(task.id, task.updatedAt) { Animatable(0f) }
     var deleteDispatched by remember(task.id, task.updatedAt) { mutableStateOf(false) }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val deleteDirSign = if (isRtl) 1f else -1f
 
     val triggerThresholdPx = maxOf(rowWidthPx * 0.28f, minTriggerPx)
-    val isSwipingLeft = swipeOffsetX.value < -2f
-    val isTriggered = -swipeOffsetX.value >= triggerThresholdPx
+    val signedSwipeProgress = swipeOffsetX.value * deleteDirSign
+    val isSwipingToDelete = signedSwipeProgress > 2f
+    val isTriggered = signedSwipeProgress >= triggerThresholdPx
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { rowWidthPx = it.width.toFloat() }
-            .pointerInput(task.id, task.updatedAt) {
+            .pointerInput(task.id, task.updatedAt, isRtl) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -160,63 +166,76 @@ fun SwipeableTaskRow(
                     val pointerId = down.id
                     var swipeActive = false
                     var lastX = down.position.x
+                    var localOffsetPx = 0f
+                    var committedDelete = false
 
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        if (!change.pressed) {
-                            if (swipeActive) {
-                                change.consume()
-                                val shouldTrigger = -swipeOffsetX.value >= maxOf(rowWidthPx * 0.28f, minTriggerPx)
-                                if (shouldTrigger) {
-                                    if (currentConfirmBeforeDelete) {
-                                        currentOnDelete()
-                                        swipeScope.launch {
-                                            swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
-                                        }
-                                    } else if (!deleteDispatched) {
-                                        deleteDispatched = true
-                                        val targetX = -(rowWidthPx.coerceAtLeast(300f))
-                                        swipeScope.launch {
-                                            swipeOffsetX.animateTo(targetX, tween(160))
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) {
+                                val isCleanRelease = event.type == PointerEventType.Release && !change.isConsumed
+                                if (swipeActive && isCleanRelease) {
+                                    change.consume()
+                                    val shouldTrigger = (localOffsetPx * deleteDirSign) >=
+                                        maxOf(rowWidthPx * 0.28f, minTriggerPx)
+                                    if (shouldTrigger) {
+                                        if (currentConfirmBeforeDelete) {
                                             currentOnDelete()
+                                        } else if (!deleteDispatched) {
+                                            deleteDispatched = true
+                                            committedDelete = true
+                                            val targetX = deleteDirSign * rowWidthPx.coerceAtLeast(300f)
+                                            swipeScope.launch {
+                                                swipeOffsetX.animateTo(targetX, tween(160))
+                                                currentOnDelete()
+                                            }
                                         }
-                                    }
-                                } else {
-                                    swipeScope.launch {
-                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 520f))
                                     }
                                 }
-                            }
-                            break
-                        }
-
-                        if (!swipeActive) {
-                            if (change.isConsumed || currentSelectionMode || currentIsDragging) break
-                            val dx = change.position.x - down.position.x
-                            val dy = change.position.y - down.position.y
-                            // Rightward or vertical gesture -> exit immediately without consuming so
-                            // ModalNavigationDrawer and LazyColumn handle it natively.
-                            if (dx > touchSlop || abs(dy) > touchSlop) {
                                 break
                             }
-                            if (dx < -touchSlop && abs(dx) > abs(dy) * 1.15f) {
-                                swipeActive = true
+
+                            if (!swipeActive) {
+                                if (change.isConsumed || currentSelectionMode || currentIsDragging) break
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                val progressDx = dx * deleteDirSign
+                                // Opposite horizontal direction (drawer open) or vertical scroll ->
+                                // exit immediately without consuming so Drawer & LazyColumn handle natively.
+                                if (progressDx < -touchSlop || abs(dy) > touchSlop) {
+                                    break
+                                }
+                                if (progressDx > touchSlop && abs(dx) > abs(dy) * 1.15f) {
+                                    swipeActive = true
+                                    lastX = change.position.x
+                                    change.consume()
+                                }
+                            } else {
+                                val deltaX = change.position.x - lastX
                                 lastX = change.position.x
                                 change.consume()
+                                val maxTravel = rowWidthPx.coerceAtLeast(300f)
+                                localOffsetPx = if (isRtl) {
+                                    (localOffsetPx + deltaX).coerceIn(0f, maxTravel)
+                                } else {
+                                    (localOffsetPx + deltaX).coerceIn(-maxTravel, 0f)
+                                }
+                                val targetSnap = localOffsetPx
+                                swipeScope.launch { swipeOffsetX.snapTo(targetSnap) }
                             }
-                        } else {
-                            val deltaX = change.position.x - lastX
-                            lastX = change.position.x
-                            change.consume()
-                            val nextOffset = (swipeOffsetX.value + deltaX).coerceIn(-rowWidthPx.coerceAtLeast(300f), 0f)
-                            swipeScope.launch { swipeOffsetX.snapTo(nextOffset) }
+                        }
+                    } finally {
+                        if (!committedDelete && (swipeActive || swipeOffsetX.value != 0f)) {
+                            swipeScope.launch {
+                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 520f))
+                            }
                         }
                     }
                 }
             }
     ) {
-        if (isSwipingLeft) {
+        if (isSwipingToDelete) {
             val bgColor by animateColorAsState(
                 targetValue = if (isTriggered)
                     PriorityHighColor.copy(alpha = 0.16f)

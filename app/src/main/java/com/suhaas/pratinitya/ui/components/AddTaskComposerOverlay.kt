@@ -267,15 +267,16 @@ fun AddTaskComposerOverlay(
             )
         }
         parsed.reminderOffsetMinutesBefore?.let { offsetMins ->
-            val baseDate = resolvedDateEpochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
-            val baseTime = resolvedTimeMinutes?.let {
-                LocalTime.of((it / 60).coerceIn(0, 23), (it % 60).coerceIn(0, 59))
-            } ?: LocalTime.of(9, 0)
-            val triggerMillis = LocalDateTime.of(baseDate, baseTime)
-                .minusMinutes(offsetMins.toLong())
-                .atZone(ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
+            val resolvedDeadlineDay = parsed.deadlineEpochDay ?: deadlineEpochDay
+            val triggerMillis = com.suhaas.pratinitya.data.repository.TaskRepository
+                .computeOffsetReminderTriggerMillis(
+                    scheduledDateEpochDay = resolvedDateEpochDay,
+                    scheduledTimeMinutes = resolvedTimeMinutes,
+                    deadlineEpochDay = resolvedDeadlineDay,
+                    deadlineTimeMinutes = deadlineTimeMinutes,
+                    offsetMinutesBefore = offsetMins,
+                    zoneId = ZoneId.systemDefault()
+                ) ?: return null
             return DraftReminder(
                 triggerAtMillis = triggerMillis,
                 offsetMinutesBefore = offsetMins
@@ -284,23 +285,35 @@ fun AddTaskComposerOverlay(
         return null
     }
 
+    var enteredManualDetails by remember { mutableStateOf(false) }
+
     fun applyParsedToManualDraft() {
+        enteredManualDetails = true
         val parsed = parsedInput
         if (parsed != null && parsed.hasMatches) {
             updateTitleText(parsed.cleanTitle)
-            parsed.scheduleBucket?.let { bucket ->
-                selectedBucket = bucket
-                if ((bucket == ScheduleBucket.SOMEDAY || bucket == ScheduleBucket.INBOX) &&
-                    parsed.scheduledDateEpochDay == null
-                ) {
-                    scheduledEpochDay = null
-                    scheduledTimeMinutes = null
-                    endEpochDay = null
-                    endTimeMinutes = null
+            val preservePreselectedDate = parsed.isImplicitTimeDate && scheduledEpochDay != null
+            if (!preservePreselectedDate) {
+                parsed.scheduleBucket?.let { bucket ->
+                    selectedBucket = bucket
+                    if ((bucket == ScheduleBucket.SOMEDAY || bucket == ScheduleBucket.INBOX) &&
+                        parsed.scheduledDateEpochDay == null
+                    ) {
+                        scheduledEpochDay = null
+                        scheduledTimeMinutes = null
+                        endEpochDay = null
+                        endTimeMinutes = null
+                    }
                 }
+                parsed.scheduledDateEpochDay?.let { scheduledEpochDay = it }
             }
-            parsed.scheduledDateEpochDay?.let { scheduledEpochDay = it }
-            parsed.scheduledTimeMinutes?.let { scheduledTimeMinutes = it }
+            parsed.scheduledTimeMinutes?.let { newStartTime ->
+                if (newStartTime != scheduledTimeMinutes) {
+                    endTimeMinutes = null
+                    endEpochDay = null
+                }
+                scheduledTimeMinutes = newStartTime
+            }
             parsed.deadlineEpochDay?.let { deadlineEpochDay = it }
             parsed.priority?.let { selectedPriority = it }
             if (parsed.projectId != null) {
@@ -370,6 +383,7 @@ fun AddTaskComposerOverlay(
         draftTagNames = emptyList()
         newTagInput = ""
         nlpEnabled = appPrefs.nlpEnabledByDefault
+        enteredManualDetails = false
         expandedRow = null
         if (!preserveDayOnly) {
             rapidAddedCount = 0
@@ -387,13 +401,19 @@ fun AddTaskComposerOverlay(
         isSaving = true
         val parsed = parsedInput?.takeIf { nlpEnabled && it.hasMatches }
         val finalTitle = parsed?.cleanTitle ?: titleText.trim()
-        val finalBucket = parsed?.scheduleBucket ?: run {
-            val destAssigned = (parsed?.projectId ?: selectedProjectId) != null || (parsed?.areaId ?: selectedAreaId) != null
-            if (destAssigned && selectedBucket == ScheduleBucket.INBOX) ScheduleBucket.ANYTIME else selectedBucket
+        val preservePreselectedDate = parsed?.isImplicitTimeDate == true && scheduledEpochDay != null
+        val finalBucket = if (preservePreselectedDate) {
+            selectedBucket
+        } else {
+            parsed?.scheduleBucket ?: run {
+                val destAssigned = (parsed?.projectId ?: selectedProjectId) != null || (parsed?.areaId ?: selectedAreaId) != null
+                if (destAssigned && selectedBucket == ScheduleBucket.INBOX) ScheduleBucket.ANYTIME else selectedBucket
+            }
         }
         val isUnscheduledBucket = finalBucket == ScheduleBucket.SOMEDAY || finalBucket == ScheduleBucket.INBOX
         val finalScheduledDay = when {
             isUnscheduledBucket -> null
+            preservePreselectedDate -> scheduledEpochDay
             parsed?.scheduledDateEpochDay != null -> parsed.scheduledDateEpochDay
             else -> scheduledEpochDay
         }
@@ -612,7 +632,7 @@ fun AddTaskComposerOverlay(
                 ?.trim()
             if (!spoken.isNullOrEmpty()) {
                 updateTitleText(mergeVoiceTranscript(titleText, spoken))
-                if (appPrefs.nlpEnabledByDefault) {
+                if (appPrefs.nlpEnabledByDefault && !enteredManualDetails) {
                     nlpEnabled = true
                 }
                 feedbackManager.performLightTickHaptic()
@@ -1366,6 +1386,9 @@ fun AddTaskComposerOverlay(
                                                 scheduledTimeMinutes = null
                                                 endEpochDay = null
                                                 endTimeMinutes = null
+                                                if (deadlineEpochDay == null) {
+                                                    draftReminders = draftReminders.filter { it.offsetMinutesBefore == null }
+                                                }
                                                 selectedBucket = if (selectedAreaId != null || selectedProjectId != null) {
                                                     ScheduleBucket.ANYTIME
                                                 } else {
@@ -1681,6 +1704,7 @@ fun AddTaskComposerOverlay(
                                                 onClick = {
                                                     selectedBucket = ScheduleBucket.TODAY
                                                     scheduledEpochDay = todayDay
+                                                    endEpochDay = endEpochDay?.let { maxOf(it, todayDay) }
                                                 }
                                             )
                                             val areaProjectLabel = selectedProject?.let { "${it.iconName?.let { e -> "$e " } ?: ""}${it.title}" }
@@ -1771,9 +1795,22 @@ fun AddTaskComposerOverlay(
 
                                 // Group 3: Reminder · Subtasks · Attachments
                                 GroupedDetailsCard {
+                                    fun resolveDraftReminderMillis(rem: DraftReminder): Long =
+                                        rem.offsetMinutesBefore?.let { offset ->
+                                            com.suhaas.pratinitya.data.repository.TaskRepository
+                                                .computeOffsetReminderTriggerMillis(
+                                                    scheduledDateEpochDay = scheduledEpochDay,
+                                                    scheduledTimeMinutes = scheduledTimeMinutes,
+                                                    deadlineEpochDay = deadlineEpochDay,
+                                                    deadlineTimeMinutes = deadlineTimeMinutes,
+                                                    offsetMinutesBefore = offset,
+                                                    zoneId = ZoneId.systemDefault()
+                                                )
+                                        } ?: rem.triggerAtMillis
+
                                     val reminderSummary = when (draftReminders.size) {
                                         0 -> "None"
-                                        1 -> formatMillisDateTime(draftReminders.first().triggerAtMillis)
+                                        1 -> formatMillisDateTime(resolveDraftReminderMillis(draftReminders.first()))
                                         else -> "${draftReminders.size} reminders"
                                     }
                                     AccordionDetailRow(
@@ -1789,7 +1826,16 @@ fun AddTaskComposerOverlay(
                                         }
                                     ) {
                                         fun addReminderUnique(triggerMillis: Long, offsetBefore: Int?) {
-                                            if (draftReminders.none { kotlin.math.abs(it.triggerAtMillis - triggerMillis) < 30_000L }) {
+                                            if (offsetBefore != null) {
+                                                val existingIdx = draftReminders.indexOfFirst { it.offsetMinutesBefore == offsetBefore }
+                                                if (existingIdx >= 0) {
+                                                    draftReminders = draftReminders.mapIndexed { idx, item ->
+                                                        if (idx == existingIdx) DraftReminder(triggerMillis, offsetBefore) else item
+                                                    }
+                                                    return
+                                                }
+                                            }
+                                            if (draftReminders.none { kotlin.math.abs(resolveDraftReminderMillis(it) - triggerMillis) < 30_000L }) {
                                                 draftReminders = draftReminders + DraftReminder(triggerMillis, offsetBefore)
                                             }
                                         }
@@ -2443,9 +2489,20 @@ fun AddTaskComposerOverlay(
             onConfirm = { hour, minute ->
                 val startMins = hour * 60 + minute
                 scheduledTimeMinutes = startMins
-                val startDay = scheduledEpochDay ?: LocalDate.now().toEpochDay().also {
-                    scheduledEpochDay = it
-                    selectedBucket = ScheduleBucket.TODAY
+                val startDay = scheduledEpochDay ?: run {
+                    val nowTime = LocalTime.now()
+                    val nowMins = nowTime.hour * 60 + nowTime.minute
+                    val todayEpoch = LocalDate.now().toEpochDay()
+                    if (startMins <= nowMins) {
+                        val tomorrowEpoch = todayEpoch + 1L
+                        scheduledEpochDay = tomorrowEpoch
+                        selectedBucket = ScheduleBucket.SCHEDULED
+                        tomorrowEpoch
+                    } else {
+                        scheduledEpochDay = todayEpoch
+                        selectedBucket = ScheduleBucket.TODAY
+                        todayEpoch
+                    }
                 }
                 if (endTimeMinutes != null && (endEpochDay == null || endEpochDay == startDay) && endTimeMinutes!! < startMins) {
                     endEpochDay = startDay + 1

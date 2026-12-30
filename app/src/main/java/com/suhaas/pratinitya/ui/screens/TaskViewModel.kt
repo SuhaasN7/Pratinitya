@@ -45,6 +45,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import javax.inject.Inject
@@ -162,9 +165,8 @@ class TaskViewModel @Inject constructor(
                         zoneId = zone
                     )
                 }
-                .thenBy { if (it.first.sortOrder > 0) 0 else 1 }
                 .thenBy { it.first.sortOrder }
-                .thenByDescending { it.first.priority.level }
+                .thenBy { it.first.createdAt }
         ).map { it.first }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -277,7 +279,13 @@ class TaskViewModel @Inject constructor(
     private val _deletedBatchEvents = MutableSharedFlow<List<Task>>(extraBufferCapacity = 1)
     val deletedBatchEvents: SharedFlow<List<Task>> = _deletedBatchEvents.asSharedFlow()
 
+    private val missedReminderCatchupMutex = Mutex()
+    private var startOfWeekDay: DayOfWeek = DayOfWeek.MONDAY
     private var tickerJob: Job? = null
+
+    fun setStartOfWeek(day: DayOfWeek) {
+        startOfWeekDay = day
+    }
 
     init {
         observeActiveTimer()
@@ -303,7 +311,12 @@ class TaskViewModel @Inject constructor(
                             completedAtMillis = now
                         )
                         if (completed != null) {
+                            val expiredTitle = completed.taskId?.let { id ->
+                                tasks.value.find { it.id == id }?.title
+                                    ?: repository.getTaskSnapshot(id)?.title
+                            }
                             feedbackManager.playCue(SoundCue.FOCUS_COMPLETE)
+                            focusTimerController.notifySessionCompleted(completed, expiredTitle)
                             if (completed.mode == TimeTrackingMode.FOCUS_TIMER) {
                                 _focusCompletionPrompt.value = FocusCompletionPrompt(
                                     completedPhase = completed.phase,
@@ -337,6 +350,7 @@ class TaskViewModel @Inject constructor(
                                     )
                                     if (completed != null) {
                                         feedbackManager.playCue(SoundCue.FOCUS_COMPLETE)
+                                        focusTimerController.notifySessionCompleted(completed, linkedTitle)
                                         if (completed.mode == TimeTrackingMode.FOCUS_TIMER) {
                                             _focusCompletionPrompt.value = FocusCompletionPrompt(
                                                 completedPhase = completed.phase,
@@ -451,8 +465,8 @@ class TaskViewModel @Inject constructor(
         if (draft.title.isBlank()) return
         refreshCurrentTime()
         viewModelScope.launch {
-            val created = repository.createTaskWithExtras(draft)
             val now = clockProvider.nowMillis()
+            val created = repository.createTaskWithExtras(draft, nowMillis = now)
             created.createdReminders
                 .filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }
                 .forEach { reminder ->
@@ -484,7 +498,9 @@ class TaskViewModel @Inject constructor(
             val result = repository.toggleComplete(
                 task = task,
                 completionDate = clockProvider.today(),
-                zoneId = clockProvider.zoneId()
+                zoneId = clockProvider.zoneId(),
+                nowMillis = clockProvider.nowMillis(),
+                weekStartDay = startOfWeekDay
             )
             if (completing) {
                 (existingReminders.map { it.id } + task.reminders.map { it.id })
@@ -520,6 +536,7 @@ class TaskViewModel @Inject constructor(
             )
             repository.updateTask(updated)
             if (nextStatus == TaskStatus.CANCELED) {
+                repository.markPastRemindersTriggeredForTask(taskId = task.id, nowMillis = now)
                 cancelTaskReminders(updated)
             } else {
                 rescheduleFutureReminders(updated)
@@ -862,14 +879,16 @@ class TaskViewModel @Inject constructor(
     fun addReminder(task: Task, triggerAtMillis: Long, offsetMinutesBefore: Int? = null) {
         refreshCurrentTime()
         viewModelScope.launch {
+            val nowMillis = clockProvider.nowMillis()
             val reminderId = repository.addReminder(
-                Reminder(
+                reminder = Reminder(
                     taskId = task.id,
                     triggerAtMillis = triggerAtMillis,
                     offsetMinutesBefore = offsetMinutesBefore
-                )
+                ),
+                nowMillis = nowMillis
             )
-            if (task.status == TaskStatus.OPEN && triggerAtMillis > clockProvider.nowMillis()) {
+            if (task.status == TaskStatus.OPEN && triggerAtMillis > nowMillis) {
                 reminderScheduler.scheduleReminder(
                     reminderId = reminderId,
                     taskTitle = task.title,
@@ -899,6 +918,27 @@ class TaskViewModel @Inject constructor(
                     taskNotes = task.notes,
                     triggerAtMillis = reminder.triggerAtMillis
                 )
+            }
+        }
+    }
+
+    fun deliverMissedRecentReminders(
+        maxAgeMillis: Long = 12 * 60 * 60 * 1000L,
+        onNotify: (Reminder, Task) -> Unit
+    ) {
+        viewModelScope.launch {
+            missedReminderCatchupMutex.withLock {
+                val nowMillis = clockProvider.nowMillis()
+                val earliestAllowed = nowMillis - maxAgeMillis
+                val due = repository.getDueRemindersWithTasks(nowMillis = nowMillis)
+                due.forEach { (reminder, task) ->
+                    reminderScheduler.cancelReminder(reminder.id)
+                    if (repository.claimReminderIfUntriggered(reminder.id) &&
+                        reminder.triggerAtMillis >= earliestAllowed
+                    ) {
+                        onNotify(reminder, task)
+                    }
+                }
             }
         }
     }

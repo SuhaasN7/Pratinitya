@@ -15,15 +15,21 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ProjectDao {
 
-    @Query("SELECT * FROM projects ORDER BY sortOrder ASC, createdAt DESC")
+    @Query("SELECT * FROM projects ORDER BY sortOrder ASC, createdAt ASC")
     fun getAllProjects(): Flow<List<ProjectEntity>>
 
-    @Query("SELECT * FROM projects WHERE areaId = :areaId ORDER BY sortOrder ASC, createdAt DESC")
+    @Query("SELECT * FROM projects WHERE areaId = :areaId ORDER BY sortOrder ASC, createdAt ASC")
     fun getProjectsByArea(areaId: Long): Flow<List<ProjectEntity>>
 
     @Transaction
-    @Query("SELECT * FROM projects ORDER BY sortOrder ASC, createdAt DESC")
+    @Query("SELECT * FROM projects ORDER BY sortOrder ASC, createdAt ASC")
     fun getAllProjectsWithDetails(): Flow<List<ProjectWithDetails>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), 0) FROM projects")
+    suspend fun getMaxSortOrder(): Int
+
+    @Query("UPDATE projects SET areaId = NULL, updatedAt = :updatedAt WHERE areaId = :areaId")
+    suspend fun clearAreaForProjects(areaId: Long, updatedAt: Long)
 
     @Transaction
     @Query("SELECT * FROM projects WHERE id = :projectId")

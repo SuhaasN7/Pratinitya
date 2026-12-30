@@ -16,7 +16,8 @@ object RecurrenceCalculator {
     fun nextOccurrenceDate(
         rule: RecurrenceRule,
         scheduledDate: LocalDate?,
-        completionDate: LocalDate
+        completionDate: LocalDate,
+        weekStartDay: DayOfWeek = DayOfWeek.MONDAY
     ): LocalDate? {
         if (!rule.isRecurring) return null
         val frequency = rule.frequency ?: return null
@@ -29,16 +30,23 @@ object RecurrenceCalculator {
                 frequency = frequency,
                 interval = interval,
                 daysOfWeek = emptySet(),
-                dayOfMonth = null
+                dayOfMonth = null,
+                weekStartDay = weekStartDay
             )
             RecurrenceMode.FIXED_SCHEDULE -> {
                 val anchor = scheduledDate ?: completionDate
+                val pinnedDayOfMonth = when (frequency) {
+                    RecurrenceFrequency.MONTHLY, RecurrenceFrequency.YEARLY ->
+                        rule.dayOfMonth ?: anchor.dayOfMonth
+                    else -> rule.dayOfMonth
+                }
                 var candidate = addFrequency(
                     base = anchor,
                     frequency = frequency,
                     interval = interval,
                     daysOfWeek = rule.daysOfWeek,
-                    dayOfMonth = rule.dayOfMonth
+                    dayOfMonth = pinnedDayOfMonth,
+                    weekStartDay = weekStartDay
                 )
                 // If an overdue fixed-schedule task is completed late, advance from the schedule
                 // until the next occurrence is strictly after completionDate (or on/after tomorrow).
@@ -48,7 +56,8 @@ object RecurrenceCalculator {
                         frequency = frequency,
                         interval = interval,
                         daysOfWeek = rule.daysOfWeek,
-                        dayOfMonth = rule.dayOfMonth
+                        dayOfMonth = pinnedDayOfMonth,
+                        weekStartDay = weekStartDay
                     )
                 }
                 candidate
@@ -67,10 +76,11 @@ object RecurrenceCalculator {
         frequency: RecurrenceFrequency,
         interval: Long,
         daysOfWeek: Set<DayOfWeek>,
-        dayOfMonth: Int?
+        dayOfMonth: Int?,
+        weekStartDay: DayOfWeek
     ): LocalDate = when (frequency) {
         RecurrenceFrequency.DAILY -> base.plusDays(interval)
-        RecurrenceFrequency.WEEKLY -> nextWeeklyDate(base, interval, daysOfWeek)
+        RecurrenceFrequency.WEEKLY -> nextWeeklyDate(base, interval, daysOfWeek, weekStartDay)
         RecurrenceFrequency.MONTHLY -> {
             val targetMonth = base.plusMonths(interval)
             val desiredDay = (dayOfMonth ?: base.dayOfMonth).coerceIn(1, targetMonth.lengthOfMonth())
@@ -86,17 +96,20 @@ object RecurrenceCalculator {
     private fun nextWeeklyDate(
         base: LocalDate,
         intervalWeeks: Long,
-        daysOfWeek: Set<DayOfWeek>
+        daysOfWeek: Set<DayOfWeek>,
+        weekStartDay: DayOfWeek
     ): LocalDate {
         if (daysOfWeek.isEmpty()) {
             return base.plusWeeks(intervalWeeks)
         }
-        val sortedDays = daysOfWeek.sortedBy { it.value }
-        val laterInSameWeek = sortedDays.firstOrNull { it.value > base.dayOfWeek.value }
+        fun offsetInWeek(day: DayOfWeek): Int = (day.value - weekStartDay.value + 7) % 7
+        val baseOffset = offsetInWeek(base.dayOfWeek)
+        val sortedDays = daysOfWeek.sortedBy { offsetInWeek(it) }
+        val laterInSameWeek = sortedDays.firstOrNull { offsetInWeek(it) > baseOffset }
         return if (laterInSameWeek != null) {
             base.with(TemporalAdjusters.next(laterInSameWeek))
         } else {
-            val startOfCurrentWeek = base.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            val startOfCurrentWeek = base.with(TemporalAdjusters.previousOrSame(weekStartDay))
             val targetWeekStart = startOfCurrentWeek.plusWeeks(intervalWeeks)
             val firstTargetDay = sortedDays.first()
             targetWeekStart.with(TemporalAdjusters.nextOrSame(firstTargetDay))

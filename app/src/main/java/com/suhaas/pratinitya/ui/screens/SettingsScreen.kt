@@ -362,25 +362,44 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::setHapticsEnabled
                     )
 
-                    if (ExactAlarmPermissionHelper.requiresPermissionToggle()) {
-                        val lifecycleOwner = LocalLifecycleOwner.current
-                        var exactAlarmsAllowed by remember {
-                            mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(context))
-                        }
-                        DisposableEffect(lifecycleOwner, context) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_RESUME) {
-                                    exactAlarmsAllowed = ExactAlarmPermissionHelper.canScheduleExactAlarms(context)
-                                }
-                            }
-                            lifecycleOwner.lifecycle.addObserver(observer)
-                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                        }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var notificationsAllowed by remember {
+                        mutableStateOf(ExactAlarmPermissionHelper.areNotificationsEnabled(context))
+                    }
+                    var exactAlarmsAllowed by remember {
+                        mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(context))
+                    }
 
+                    DisposableEffect(lifecycleOwner, context) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                notificationsAllowed = ExactAlarmPermissionHelper.areNotificationsEnabled(context)
+                                exactAlarmsAllowed = ExactAlarmPermissionHelper.canScheduleExactAlarms(context)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
+                    InsetRowDivider()
+
+                    SettingsActionRow(
+                        icon = PratinityaIcons.NotificationsActive,
+                        iconTint = themedAccent(if (notificationsAllowed) PratinityaLogbookGreen else PratinityaSomedayAmber),
+                        title = "Notifications",
+                        subtitle = if (notificationsAllowed) {
+                            "Allowed · Reminder alerts can appear"
+                        } else {
+                            "Off · Tap to enable notifications in Android Settings"
+                        },
+                        onClick = { ExactAlarmPermissionHelper.openNotificationSettings(context) }
+                    )
+
+                    if (ExactAlarmPermissionHelper.requiresPermissionToggle()) {
                         InsetRowDivider()
 
                         SettingsActionRow(
-                            icon = PratinityaIcons.NotificationsActive,
+                            icon = PratinityaIcons.Schedule,
                             iconTint = themedAccent(if (exactAlarmsAllowed) PratinityaLogbookGreen else PratinityaSomedayAmber),
                             title = "Exact Reminders",
                             subtitle = if (exactAlarmsAllowed) {

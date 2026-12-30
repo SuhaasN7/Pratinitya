@@ -47,15 +47,14 @@ class TaskPriorityTest {
     }
 
     @Test
-    fun getTasks_sortsByCompletionThenPriorityDescendingThenCreatedAtDescending() = runBlocking {
+    fun getTasks_sortsOpenBeforeCompletedThenSortOrderAscThenCreatedAtAsc() = runBlocking {
         val dao = FakeTaskDao(
             listOf(
-                TaskEntity(id = 1, title = "Done high", status = TaskStatus.COMPLETED, priority = Priority.HIGH.level, createdAt = 500),
-                TaskEntity(id = 2, title = "None older", status = TaskStatus.OPEN, priority = Priority.NONE.level, createdAt = 100),
-                TaskEntity(id = 3, title = "Low", status = TaskStatus.OPEN, priority = Priority.LOW.level, createdAt = 200),
-                TaskEntity(id = 4, title = "High newer", status = TaskStatus.OPEN, priority = Priority.HIGH.level, createdAt = 400),
-                TaskEntity(id = 5, title = "High older", status = TaskStatus.OPEN, priority = Priority.HIGH.level, createdAt = 300),
-                TaskEntity(id = 6, title = "Medium", status = TaskStatus.OPEN, priority = Priority.MEDIUM.level, createdAt = 250)
+                TaskEntity(id = 1, title = "Done high", status = TaskStatus.COMPLETED, priority = Priority.HIGH.level, sortOrder = 0, createdAt = 500),
+                TaskEntity(id = 2, title = "Legacy older", status = TaskStatus.OPEN, priority = Priority.NONE.level, sortOrder = 0, createdAt = 100),
+                TaskEntity(id = 3, title = "Legacy newer", status = TaskStatus.OPEN, priority = Priority.LOW.level, sortOrder = 0, createdAt = 200),
+                TaskEntity(id = 4, title = "Appended first", status = TaskStatus.OPEN, priority = Priority.MEDIUM.level, sortOrder = 10, createdAt = 300),
+                TaskEntity(id = 5, title = "Appended second", status = TaskStatus.OPEN, priority = Priority.HIGH.level, sortOrder = 20, createdAt = 400)
             )
         )
         val repository = createTestRepository(taskDao = dao)
@@ -63,9 +62,60 @@ class TaskPriorityTest {
         val result = repository.getTasks().first()
 
         assertEquals(
-            listOf("High newer", "High older", "Medium", "Low", "None older", "Done high"),
+            listOf("Legacy older", "Legacy newer", "Appended first", "Appended second", "Done high"),
             result.map { it.title }
         )
+    }
+
+    @Test
+    fun deleteArea_clearsAreaFromChildProjectsSoFlowEmitsStandalone() = runBlocking {
+        val areaDao = FakeAreaDao(listOf(AreaEntity(id = 10L, title = "Work")))
+        val projectDao = FakeProjectDao(
+            listOf(ProjectEntity(id = 20L, title = "Website", areaId = 10L))
+        )
+        val repository = createTestRepository(areaDao = areaDao, projectDao = projectDao)
+
+        repository.deleteArea(com.suhaas.pratinitya.domain.model.Area(id = 10L, title = "Work"))
+
+        val projects = repository.getProjects().first()
+        assertEquals(1, projects.size)
+        assertEquals(null, projects.single().areaId)
+    }
+
+    @Test
+    fun snoozeReminder_clearsOffsetSoSubsequentTaskEditPreservesSnooze() = runBlocking {
+        val taskDao = FakeTaskDao(
+            listOf(
+                TaskEntity(
+                    id = 1L,
+                    title = "Take medicine",
+                    scheduleBucket = ScheduleBucket.TODAY,
+                    scheduledDateEpochDay = 20_000L,
+                    scheduledTimeMinutes = 9 * 60
+                )
+            )
+        )
+        val reminderDao = FakeReminderDao()
+        val repository = createTestRepository(taskDao = taskDao, reminderDao = reminderDao)
+        val remId = repository.addReminder(
+            com.suhaas.pratinitya.domain.model.Reminder(
+                taskId = 1L,
+                triggerAtMillis = 1_000_000L,
+                offsetMinutesBefore = 0
+            )
+        )
+
+        val snoozedAt = 9_999_999_999_999L
+        val snoozed = repository.snoozeReminder(remId, snoozedAt)
+        assertEquals(null, snoozed?.offsetMinutesBefore)
+
+        val task = repository.getTasks().first().single()
+        val syncResult = repository.syncRemindersForUpdatedTask(
+            task = task.copy(title = "Take medicine edited"),
+            zoneId = java.time.ZoneOffset.UTC,
+            nowMillis = 5_000_000L
+        )
+        assertEquals(listOf(snoozedAt), syncResult.remindersToSchedule.map { it.triggerAtMillis })
     }
 
     @Test
@@ -353,6 +403,12 @@ internal class FakeProjectDao(
     override fun getProjectsByArea(areaId: Long): Flow<List<ProjectEntity>> =
         projects.map { list -> list.filter { it.areaId == areaId } }
     override fun getAllProjectsWithDetails(): Flow<List<ProjectWithDetails>> = flowOf(emptyList())
+    override suspend fun getMaxSortOrder(): Int = projects.value.maxOfOrNull { it.sortOrder } ?: 0
+    override suspend fun clearAreaForProjects(areaId: Long, updatedAt: Long) {
+        projects.value = projects.value.map {
+            if (it.areaId == areaId) it.copy(areaId = null, updatedAt = updatedAt) else it
+        }
+    }
     override fun getProjectWithDetails(projectId: Long): Flow<ProjectWithDetails?> = flowOf(null)
     override suspend fun getProjectById(projectId: Long): ProjectEntity? =
         projects.value.find { it.id == projectId }
@@ -416,6 +472,27 @@ internal class FakeReminderDao : ReminderDao {
     }
     override suspend fun markTriggered(reminderId: Long) {
         items.value = items.value.map { if (it.id == reminderId) it.copy(isTriggered = true) else it }
+    }
+    override suspend fun claimReminderIfUntriggered(reminderId: Long): Int {
+        var claimed = 0
+        items.value = items.value.map {
+            if (it.id == reminderId && it.isEnabled && !it.isTriggered) {
+                claimed = 1
+                it.copy(isTriggered = true)
+            } else {
+                it
+            }
+        }
+        return claimed
+    }
+    override suspend fun markPastRemindersTriggeredForTask(taskId: Long, nowMillis: Long) {
+        items.value = items.value.map {
+            if (it.taskId == taskId && it.triggerAtMillis <= nowMillis && !it.isTriggered) {
+                it.copy(isTriggered = true)
+            } else {
+                it
+            }
+        }
     }
     override suspend fun deleteReminder(reminder: ReminderEntity) {
         items.value = items.value.filterNot { it.id == reminder.id }

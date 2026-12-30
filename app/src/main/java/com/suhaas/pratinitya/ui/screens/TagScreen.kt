@@ -47,6 +47,7 @@ fun TagScreen(
         title = tag?.name ?: "Tag",
         titleIcon = PratinityaIcons.Tag,
         titleIconTint = MaterialTheme.colorScheme.secondary,
+        scopeKey = "tag_$tagId",
         tasks = taggedTasks,
         areas = areas,
         projects = projects,

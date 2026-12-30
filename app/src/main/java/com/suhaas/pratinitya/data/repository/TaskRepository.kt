@@ -39,6 +39,7 @@ import com.suhaas.pratinitya.domain.model.TimeTrackingMode
 import com.suhaas.pratinitya.domain.recurrence.RecurrenceCalculator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -180,7 +181,10 @@ class TaskRepository @Inject constructor(
         )
     }
 
-    suspend fun createTaskWithExtras(draft: NewTaskDraft): CreatedTaskResult =
+    suspend fun createTaskWithExtras(
+        draft: NewTaskDraft,
+        nowMillis: Long = System.currentTimeMillis()
+    ): CreatedTaskResult =
         transactionRunner.runInTransaction {
             val cleanTitle = draft.title.trim()
             val cleanNotes = draft.notes.trim()
@@ -198,7 +202,7 @@ class TaskRepository @Inject constructor(
                 areaId = resolvedAreaId,
                 projectId = validProjectId
             )
-            val now = System.currentTimeMillis()
+            val now = nowMillis
             val nextSortOrder = taskDao.getMaxSortOrder() + 10
             val taskId = taskDao.insertTask(
                 TaskEntity(
@@ -247,6 +251,7 @@ class TaskRepository @Inject constructor(
                     taskId = taskId,
                     triggerAtMillis = rem.triggerAtMillis,
                     offsetMinutesBefore = rem.offsetMinutesBefore,
+                    isTriggered = rem.triggerAtMillis <= now,
                     createdAt = now
                 )
                 val remId = reminderDao.insertReminder(reminder.toEntity())
@@ -332,10 +337,12 @@ class TaskRepository @Inject constructor(
     suspend fun toggleComplete(
         task: Task,
         completionDate: LocalDate = LocalDate.now(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        nowMillis: Long = System.currentTimeMillis(),
+        weekStartDay: DayOfWeek = DayOfWeek.MONDAY
     ): ToggleCompleteResult {
         return transactionRunner.runInTransaction {
-            val now = System.currentTimeMillis()
+            val now = nowMillis
             val completing = !task.isCompleted
             val nextStatus = if (completing) TaskStatus.COMPLETED else TaskStatus.OPEN
             val completedAt = if (completing) now else null
@@ -348,12 +355,17 @@ class TaskRepository @Inject constructor(
                 )
             )
 
+            if (completing) {
+                reminderDao.markPastRemindersTriggeredForTask(taskId = task.id, nowMillis = now)
+            }
+
             if (completing && task.recurrenceRule.isRecurring) {
                 scheduleNextRecurrence(
                     task = task,
                     completionDate = completionDate,
                     nowMillis = now,
-                    zoneId = zoneId
+                    zoneId = zoneId,
+                    weekStartDay = weekStartDay
                 )
             } else {
                 ToggleCompleteResult()
@@ -365,13 +377,15 @@ class TaskRepository @Inject constructor(
         task: Task,
         completionDate: LocalDate,
         nowMillis: Long,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        weekStartDay: DayOfWeek = DayOfWeek.MONDAY
     ): ToggleCompleteResult {
         val currentScheduled = task.scheduledDateEpochDay?.let { LocalDate.ofEpochDay(it) }
         val nextDate = RecurrenceCalculator.nextOccurrenceDate(
             rule = task.recurrenceRule,
             scheduledDate = currentScheduled,
-            completionDate = completionDate
+            completionDate = completionDate,
+            weekStartDay = weekStartDay
         ) ?: return ToggleCompleteResult()
 
         val nextEpochDay = nextDate.toEpochDay()
@@ -411,6 +425,7 @@ class TaskRepository @Inject constructor(
             else -> task.recurrenceRule
         }
 
+        val nextSortOrder = taskDao.getMaxSortOrder() + 10
         val nextTaskId = taskDao.insertTask(
             task.copy(
                 id = 0,
@@ -423,6 +438,7 @@ class TaskRepository @Inject constructor(
                 deadlineTimeMinutes = if (nextDeadlineEpochDay != null) task.deadlineTimeMinutes else null,
                 recurrenceRule = nextRecurrenceRule,
                 parentTemplateId = templateId,
+                sortOrder = nextSortOrder,
                 completedAt = null,
                 createdAt = nowMillis,
                 updatedAt = nowMillis
@@ -498,22 +514,28 @@ class TaskRepository @Inject constructor(
         taskDao.deleteTask(task.toEntity())
     }
 
-    suspend fun softDeleteTask(task: Task, deletedAtMillis: Long = System.currentTimeMillis()) {
-        taskDao.softDeleteTask(
-            taskId = task.id,
-            deletedAt = deletedAtMillis,
-            updatedAt = deletedAtMillis
-        )
-    }
+    suspend fun softDeleteTask(task: Task, deletedAtMillis: Long = System.currentTimeMillis()) =
+        transactionRunner.runInTransaction {
+            reminderDao.markPastRemindersTriggeredForTask(taskId = task.id, nowMillis = deletedAtMillis)
+            taskDao.softDeleteTask(
+                taskId = task.id,
+                deletedAt = deletedAtMillis,
+                updatedAt = deletedAtMillis
+            )
+        }
 
-    suspend fun softDeleteTasks(taskIds: List<Long>, deletedAtMillis: Long = System.currentTimeMillis()) {
-        if (taskIds.isEmpty()) return
-        taskDao.softDeleteTasks(
-            taskIds = taskIds,
-            deletedAt = deletedAtMillis,
-            updatedAt = deletedAtMillis
-        )
-    }
+    suspend fun softDeleteTasks(taskIds: List<Long>, deletedAtMillis: Long = System.currentTimeMillis()) =
+        transactionRunner.runInTransaction {
+            if (taskIds.isEmpty()) return@runInTransaction
+            taskIds.forEach { id ->
+                reminderDao.markPastRemindersTriggeredForTask(taskId = id, nowMillis = deletedAtMillis)
+            }
+            taskDao.softDeleteTasks(
+                taskIds = taskIds,
+                deletedAt = deletedAtMillis,
+                updatedAt = deletedAtMillis
+            )
+        }
 
     suspend fun restoreTask(task: Task): Long = transactionRunner.runInTransaction {
         val existing = taskDao.getTaskById(task.id)
@@ -713,6 +735,7 @@ class TaskRepository @Inject constructor(
         val now = System.currentTimeMillis()
         taskDao.moveDirectAreaAnytimeTasksToInbox(areaId = area.id, updatedAt = now)
         taskDao.clearAreaForTasks(areaId = area.id, updatedAt = now)
+        projectDao.clearAreaForProjects(areaId = area.id, updatedAt = now)
         areaDao.deleteArea(area.toEntity())
     }
 
@@ -722,7 +745,10 @@ class TaskRepository @Inject constructor(
     fun getProjectsByArea(areaId: Long): Flow<List<Project>> =
         projectDao.getProjectsByArea(areaId).map { list -> list.map { it.toDomain() } }
 
-    suspend fun addProject(project: Project): Long = projectDao.insertProject(project.toEntity())
+    suspend fun addProject(project: Project): Long {
+        val nextSortOrder = if (project.sortOrder > 0) project.sortOrder else projectDao.getMaxSortOrder() + 10
+        return projectDao.insertProject(project.copy(sortOrder = nextSortOrder).toEntity())
+    }
 
     suspend fun updateProject(project: Project) =
         projectDao.updateProject(project.copy(updatedAt = System.currentTimeMillis()).toEntity())
@@ -896,10 +922,17 @@ class TaskRepository @Inject constructor(
     suspend fun markReminderTriggered(reminderId: Long) =
         reminderDao.markTriggered(reminderId)
 
+    suspend fun claimReminderIfUntriggered(reminderId: Long): Boolean =
+        reminderDao.claimReminderIfUntriggered(reminderId) > 0
+
+    suspend fun markPastRemindersTriggeredForTask(taskId: Long, nowMillis: Long) =
+        reminderDao.markPastRemindersTriggeredForTask(taskId, nowMillis)
+
     suspend fun snoozeReminder(reminderId: Long, newTriggerAtMillis: Long): Reminder? {
         val existing = reminderDao.getReminderById(reminderId) ?: return null
         val updated = existing.copy(
             triggerAtMillis = newTriggerAtMillis,
+            offsetMinutesBefore = null,
             isEnabled = true,
             isTriggered = false
         )
@@ -1030,8 +1063,14 @@ class TaskRepository @Inject constructor(
         }
     }
 
-    suspend fun addReminder(reminder: Reminder): Long =
-        reminderDao.insertReminder(reminder.toEntity())
+    suspend fun addReminder(reminder: Reminder, nowMillis: Long = System.currentTimeMillis()): Long {
+        val normalized = if (!reminder.isTriggered && reminder.triggerAtMillis <= nowMillis) {
+            reminder.copy(isTriggered = true)
+        } else {
+            reminder
+        }
+        return reminderDao.insertReminder(normalized.toEntity())
+    }
 
     suspend fun deleteReminder(reminder: Reminder) = reminderDao.deleteReminder(reminder.toEntity())
 
@@ -1170,9 +1209,7 @@ class TaskRepository @Inject constructor(
         }
 
         val TASK_COMPARATOR: Comparator<Task> = compareBy<Task> { it.isCompleted }
-            .thenBy { if (it.sortOrder > 0) 0 else 1 }
-            .thenBy { if (it.sortOrder > 0) it.sortOrder else 0 }
-            .thenByDescending { it.priority.level }
-            .thenByDescending { it.createdAt }
+            .thenBy { it.sortOrder }
+            .thenBy { it.createdAt }
     }
 }

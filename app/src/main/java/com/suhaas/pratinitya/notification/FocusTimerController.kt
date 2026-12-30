@@ -1,5 +1,6 @@
 package com.suhaas.pratinitya.notification
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -11,6 +12,7 @@ import javax.inject.Singleton
 
 interface FocusTimerController {
     fun syncSession(session: TimeSession?, taskTitle: String?)
+    fun notifySessionCompleted(session: TimeSession, taskTitle: String?) {}
     fun stopTimer() {}
 }
 
@@ -25,6 +27,22 @@ class AndroidFocusTimerController @Inject constructor(
 
     private var lastSyncedKey: String? = null
     private var hasStoppedService: Boolean = false
+
+    override fun notifySessionCompleted(session: TimeSession, taskTitle: String?) {
+        if (!isAppInForeground()) {
+            FocusTimerService.ensureChannels(context)
+            FocusTimerService.postCompletionAlert(context, session, taskTitle)
+        }
+    }
+
+    private fun isAppInForeground(): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val processes = am.runningAppProcesses ?: return false
+        return processes.any { proc ->
+            proc.processName == context.packageName &&
+                proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }
+    }
 
     override fun stopTimer() {
         lastSyncedKey = null

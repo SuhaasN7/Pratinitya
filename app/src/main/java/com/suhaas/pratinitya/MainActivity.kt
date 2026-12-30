@@ -128,7 +128,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleWidgetIntent(intent: Intent?) {
-        val action = intent?.getStringExtra(WidgetLaunchContract.EXTRA_WIDGET_ACTION) ?: return
+        if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        val action = intent.getStringExtra(WidgetLaunchContract.EXTRA_WIDGET_ACTION) ?: return
         val taskId = intent.getLongExtra(WidgetLaunchContract.EXTRA_OPEN_TASK_ID, -1L).takeIf { it > 0L }
         pendingWidgetLaunch.value = WidgetLaunchRequest(action = action, taskId = taskId)
         intent.removeExtra(WidgetLaunchContract.EXTRA_WIDGET_ACTION)

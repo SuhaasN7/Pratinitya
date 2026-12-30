@@ -57,7 +57,10 @@ data class Task(
 
     val totalTrackedSeconds: Int
         get() = timeSessions
-            .filter { it.phase == FocusPhase.FOCUS || it.phase == FocusPhase.FREE_TRACK }
+            .filter {
+                it.status != TimeSessionStatus.CANCELED &&
+                    (it.phase == FocusPhase.FOCUS || it.phase == FocusPhase.FREE_TRACK)
+            }
             .sumOf { it.elapsedSeconds }
 
     companion object {

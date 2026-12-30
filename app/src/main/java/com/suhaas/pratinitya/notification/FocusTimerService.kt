@@ -59,10 +59,13 @@ class FocusTimerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val commandMutex = Mutex()
     private var completionJob: Job? = null
+    @Volatile
+    private var latestStartId: Int = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent == null) {
             stopSelf(startId)
             return START_NOT_STICKY
@@ -82,7 +85,7 @@ class FocusTimerService : Service() {
                                 )
                             )
                         }
-                        stopForegroundAndSelf()
+                        stopForegroundAndSelf(startId)
                     }
                 }
             }
@@ -102,7 +105,7 @@ class FocusTimerService : Service() {
                             )
                             widgetUpdater.refreshAllWidgets()
                         }
-                        stopForegroundAndSelf()
+                        stopForegroundAndSelf(startId)
                     }
                 }
             }
@@ -116,7 +119,7 @@ class FocusTimerService : Service() {
                 }
                 serviceScope.launch {
                     commandMutex.withLock {
-                        syncActiveSession(hintTitle)
+                        syncActiveSession(hintTitle, startId)
                     }
                 }
             }
@@ -124,11 +127,11 @@ class FocusTimerService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun syncActiveSession(hintTitle: String?) {
+    private suspend fun syncActiveSession(hintTitle: String?, startId: Int) {
         completionJob?.cancel()
         val session = repository.getActiveTimeSessionOnce()
         if (session == null || session.status != TimeSessionStatus.RUNNING) {
-            stopForegroundAndSelf()
+            stopForegroundAndSelf(startId)
             return
         }
 
@@ -137,12 +140,12 @@ class FocusTimerService : Service() {
             ?: session.taskId?.let { repository.getTaskSnapshot(it)?.title }
 
         if (session.isFocusTimerExpired(now)) {
-            finishFocusSession(session, resolvedTitle)
+            finishFocusSession(session, resolvedTitle, startId)
             return
         }
 
         if (!promoteToForeground(buildOngoingNotification(session, resolvedTitle, now))) {
-            stopForegroundAndSelf()
+            stopForegroundAndSelf(startId)
             return
         }
 
@@ -161,9 +164,9 @@ class FocusTimerService : Service() {
                 commandMutex.withLock {
                     val latest = repository.getActiveTimeSessionOnce()
                     if (latest != null && latest.id == session.id && latest.status == TimeSessionStatus.RUNNING) {
-                        finishFocusSession(latest, resolvedTitle)
-                    } else {
-                        stopForegroundAndSelf()
+                        finishFocusSession(latest, resolvedTitle, startId)
+                    } else if (latest == null || latest.status != TimeSessionStatus.RUNNING) {
+                        stopForegroundAndSelf(startId)
                     }
                 }
             }
@@ -172,7 +175,7 @@ class FocusTimerService : Service() {
         }
     }
 
-    private suspend fun finishFocusSession(session: TimeSession, taskTitle: String?) {
+    private suspend fun finishFocusSession(session: TimeSession, taskTitle: String?, startId: Int) {
         val now = clockProvider.nowMillis()
         val completed = repository.completeFocusSessionIfRunning(
             sessionId = session.id,
@@ -183,7 +186,7 @@ class FocusTimerService : Service() {
             widgetUpdater.refreshAllWidgets()
             postCompletionAlert(this, completed, taskTitle)
         }
-        stopForegroundAndSelf()
+        stopForegroundAndSelf(startId)
     }
 
     private fun promoteToForeground(notification: Notification): Boolean {
@@ -207,11 +210,15 @@ class FocusTimerService : Service() {
         }
     }
 
-    private fun stopForegroundAndSelf() {
+    private fun stopForegroundAndSelf(startId: Int) {
+        if (startId != latestStartId) {
+            // A newer start command is queued behind commandMutex; do not tear down its session.
+            return
+        }
         completionJob?.cancel()
         FocusTimerAlarmReceiver.cancelWakeup(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(startId)
     }
 
     private fun buildPlaceholderNotification(taskTitle: String?): Notification {

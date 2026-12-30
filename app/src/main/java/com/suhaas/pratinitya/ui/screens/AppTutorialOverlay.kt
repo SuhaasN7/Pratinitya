@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -323,6 +325,7 @@ private fun WelcomeIntroSlide() {
  *
  * Users can also tap any of the 3 stage pills to jump/re-watch at their own pace.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DailyActionsAnimationSlide() {
     var stage by remember { mutableIntStateOf(0) } // 0 = Add, 1 = Tick off, 2 = Swipe delete
@@ -406,10 +409,11 @@ private fun DailyActionsAnimationSlide() {
             .verticalScrollbar(dailyScrollState, alwaysVisibleWhenScrollable = true)
             .verticalScroll(dailyScrollState)
     ) {
-        // Clickable stage pills
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Clickable stage pills (wrap gracefully on large font/display sizes)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
             stageTitles.forEachIndexed { idx, label ->
                 val selected = stage == idx
@@ -445,10 +449,10 @@ private fun DailyActionsAnimationSlide() {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                verticalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(208.dp)
+                    .heightIn(min = 196.dp)
                     .padding(16.dp)
             ) {
                 Row(
@@ -474,14 +478,14 @@ private fun DailyActionsAnimationSlide() {
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(74.dp)
+                        .heightIn(min = 72.dp)
                 ) {
                     // Delete reveal layer behind card
                     if (isSwipedDelete) {
                         Surface(
                             color = MaterialTheme.colorScheme.error,
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.matchParentSize()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -558,7 +562,7 @@ private fun DailyActionsAnimationSlide() {
                 // Bottom row with animated + FAB
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -569,7 +573,8 @@ private fun DailyActionsAnimationSlide() {
                             else -> "Swiped left to delete"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
 
                     Surface(
@@ -671,12 +676,11 @@ fun LiveSpotlightTourOverlay(
         if (step == GuidedTourStep.TODAY_VIEWS) 8.dp.toPx() else 4.dp.toPx()
     }
     val paddedRect = validRect?.let {
-        Rect(
-            left = (it.left - horizontalPadPx).coerceAtLeast(0f),
-            top = (it.top - verticalPadPx).coerceAtLeast(0f),
-            right = (it.right + horizontalPadPx).coerceAtLeast(it.left + 8f),
-            bottom = it.bottom + verticalPadPx
-        )
+        val left = (it.left - horizontalPadPx).coerceAtLeast(0f)
+        val top = (it.top - verticalPadPx).coerceAtLeast(0f)
+        val right = (it.right + horizontalPadPx).coerceAtLeast(left + 8f)
+        val bottom = (it.bottom + verticalPadPx).coerceAtLeast(top + 8f)
+        Rect(left = left, top = top, right = right, bottom = bottom)
     }
 
     val latestSelectTodayView by rememberUpdatedState(onSelectTodayView)
@@ -746,29 +750,36 @@ fun LiveSpotlightTourOverlay(
         val minCardHeightPx = with(density) { 210.dp.toPx() }
         val maxScreenCardHeightPx = (rootHeightPx - statusBarTopPx - navBarBottomPx - cardGapPx * 2f)
             .coerceAtLeast(180f)
+        val effectiveMinCardHeightPx = minCardHeightPx.coerceAtMost(maxScreenCardHeightPx)
         val cardModifier = if (paddedRect != null && placeBelow) {
-            val topPx = (paddedRect.bottom + cardGapPx).coerceAtLeast(statusBarTopPx + cardGapPx)
+            val desiredTopPx = (paddedRect.bottom + cardGapPx).coerceAtLeast(statusBarTopPx + cardGapPx)
+            val maxAllowedTopPx = (rootHeightPx - navBarBottomPx - cardGapPx - effectiveMinCardHeightPx)
+                .coerceAtLeast(statusBarTopPx + cardGapPx)
+            val clampedTopPx = desiredTopPx.coerceAtMost(maxAllowedTopPx)
             val maxAvailDp = with(density) {
-                (rootHeightPx - navBarBottomPx - topPx - cardGapPx)
-                    .coerceIn(minCardHeightPx.coerceAtMost(maxScreenCardHeightPx), maxScreenCardHeightPx)
+                (rootHeightPx - navBarBottomPx - clampedTopPx - cardGapPx)
+                    .coerceIn(effectiveMinCardHeightPx, maxScreenCardHeightPx)
                     .toDp()
             }
             Modifier
                 .align(Alignment.TopCenter)
-                .offset { IntOffset(0, topPx.roundToInt()) }
+                .offset { IntOffset(0, clampedTopPx.roundToInt()) }
                 .heightIn(max = maxAvailDp)
                 .padding(horizontal = 16.dp)
         } else if (paddedRect != null && !placeBelow) {
-            val bottomOffsetPx = (rootHeightPx - paddedRect.top + cardGapPx)
+            val desiredBottomOffsetPx = (rootHeightPx - paddedRect.top + cardGapPx)
                 .coerceAtLeast(navBarBottomPx + cardGapPx)
+            val maxAllowedBottomOffsetPx = (rootHeightPx - statusBarTopPx - cardGapPx - effectiveMinCardHeightPx)
+                .coerceAtLeast(navBarBottomPx + cardGapPx)
+            val clampedBottomOffsetPx = desiredBottomOffsetPx.coerceAtMost(maxAllowedBottomOffsetPx)
             val maxAvailDp = with(density) {
-                (paddedRect.top - statusBarTopPx - cardGapPx * 2f)
-                    .coerceIn(minCardHeightPx.coerceAtMost(maxScreenCardHeightPx), maxScreenCardHeightPx)
+                (rootHeightPx - clampedBottomOffsetPx - statusBarTopPx - cardGapPx)
+                    .coerceIn(effectiveMinCardHeightPx, maxScreenCardHeightPx)
                     .toDp()
             }
             Modifier
                 .align(Alignment.BottomCenter)
-                .offset { IntOffset(0, -bottomOffsetPx.roundToInt()) }
+                .offset { IntOffset(0, -clampedBottomOffsetPx.roundToInt()) }
                 .heightIn(max = maxAvailDp)
                 .padding(horizontal = 16.dp)
         } else {
@@ -811,14 +822,15 @@ fun LiveSpotlightTourOverlay(
                         GuidedTourStep.TODAY_VIEWS -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Two Ways to View Today",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Step 3 of 5",
@@ -876,14 +888,15 @@ fun LiveSpotlightTourOverlay(
                         GuidedTourStep.MENU_LISTS -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Your Everyday Lists",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Step 4 of 5",
@@ -929,14 +942,15 @@ fun LiveSpotlightTourOverlay(
                         GuidedTourStep.MENU_AREAS_PROJECTS -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Areas & Projects",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Step 5 of 5",
@@ -1231,12 +1245,13 @@ fun FeatureGuideBottomSheet(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(14.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,

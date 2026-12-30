@@ -62,16 +62,30 @@ class PratinityaBackupManager @Inject constructor(
     private val focusTimerController: FocusTimerController = NoOpFocusTimerController
 ) {
     suspend fun exportToJson(): Pair<String, BackupSummary> = withContext(Dispatchers.IO) {
-        val areas = backupDao.getAllAreasOnce()
-        val projects = backupDao.getAllProjectsOnce()
-        val headings = backupDao.getAllHeadingsOnce()
-        val tasks = backupDao.getAllTasksOnce()
-        val subtasks = backupDao.getAllSubtasksOnce()
-        val reminders = backupDao.getAllRemindersOnce()
-        val attachments = backupDao.getAllAttachmentsOnce()
-        val timeSessions = backupDao.getAllTimeSessionsOnce()
-        val tags = backupDao.getAllTagsOnce()
-        val taskTags = backupDao.getAllTaskTagsOnce()
+        val snapshot = transactionRunner.runInTransaction {
+            ExportSnapshot(
+                areas = backupDao.getAllAreasOnce(),
+                projects = backupDao.getAllProjectsOnce(),
+                headings = backupDao.getAllHeadingsOnce(),
+                tasks = backupDao.getAllTasksOnce(),
+                subtasks = backupDao.getAllSubtasksOnce(),
+                reminders = backupDao.getAllRemindersOnce(),
+                attachments = backupDao.getAllAttachmentsOnce(),
+                timeSessions = backupDao.getAllTimeSessionsOnce(),
+                tags = backupDao.getAllTagsOnce(),
+                taskTags = backupDao.getAllTaskTagsOnce()
+            )
+        }
+        val areas = snapshot.areas
+        val projects = snapshot.projects
+        val headings = snapshot.headings
+        val tasks = snapshot.tasks
+        val subtasks = snapshot.subtasks
+        val reminders = snapshot.reminders
+        val attachments = snapshot.attachments
+        val timeSessions = snapshot.timeSessions
+        val tags = snapshot.tags
+        val taskTags = snapshot.taskTags
         val prefs = preferencesRepository.preferences.value
 
         val root = JSONObject().apply {
@@ -120,10 +134,8 @@ class PratinityaBackupManager @Inject constructor(
         val taskTags = root.optJSONArray("taskTags").toList { it.toTaskTagCrossRef() }
         val restoredPrefs = root.optJSONObject("preferences")?.toAppPreferences()
 
-        // Stop any running Focus Timer service and cancel scheduled reminders before replacing DB rows
-        focusTimerController.stopTimer()
         val existingReminders = backupDao.getAllRemindersOnce()
-        existingReminders.forEach { reminderScheduler.cancelReminder(it.id) }
+        val now = System.currentTimeMillis()
 
         // Sanitize all foreign-key references so partial/legacy backups never fail with SQLiteConstraintException
         val areaIds = areas.mapTo(mutableSetOf()) { it.id }
@@ -132,12 +144,16 @@ class PratinityaBackupManager @Inject constructor(
         }
         val projectIds = sanitizedProjects.mapTo(mutableSetOf()) { it.id }
         val sanitizedHeadings = headings.filter { it.projectId in projectIds }
-        val headingIds = sanitizedHeadings.mapTo(mutableSetOf()) { it.id }
+        val headingProjectById = sanitizedHeadings.associate { it.id to it.projectId }
         val taskIds = tasks.mapTo(mutableSetOf()) { it.id }
         val sanitizedTasks = tasks.map { task ->
             val validAreaId = task.areaId?.takeIf { it in areaIds }
             val validProjectId = task.projectId?.takeIf { it in projectIds }
-            val validHeadingId = if (validProjectId != null) task.headingId?.takeIf { it in headingIds } else null
+            val validHeadingId = if (validProjectId != null) {
+                task.headingId?.takeIf { headingProjectById[it] == validProjectId }
+            } else {
+                null
+            }
             val validParentId = task.parentTemplateId?.takeIf { it != task.id && it in taskIds }
             task.copy(
                 areaId = validAreaId,
@@ -147,13 +163,49 @@ class PratinityaBackupManager @Inject constructor(
             )
         }
         val sanitizedSubtasks = subtasks.filter { it.taskId in taskIds }
-        val sanitizedReminders = reminders.filter { it.taskId in taskIds }
+        val sanitizedReminders = reminders
+            .filter { it.taskId in taskIds }
+            .map { rem ->
+                if (rem.triggerAtMillis <= now && !rem.isTriggered) rem.copy(isTriggered = true) else rem
+            }
         val sanitizedAttachments = attachments.filter { it.taskId in taskIds }
         val sanitizedTimeSessions = timeSessions.map { session ->
-            if (session.taskId != null && session.taskId !in taskIds) session.copy(taskId = null) else session
+            val validTaskId = session.taskId?.takeIf { it in taskIds }
+            if (session.status == TimeSessionStatus.RUNNING) {
+                session.copy(
+                    taskId = validTaskId,
+                    status = TimeSessionStatus.PAUSED
+                )
+            } else {
+                session.copy(taskId = validTaskId)
+            }
         }
-        val tagIds = tags.mapTo(mutableSetOf()) { it.id }
-        val sanitizedTaskTags = taskTags.filter { it.taskId in taskIds && it.tagId in tagIds }
+        // Deduplicate tags by name (case-insensitive) and remap task_tags so UNIQUE REPLACE never breaks FKs
+        val survivingTags = mutableListOf<TagEntity>()
+        val tagIdRemap = mutableMapOf<Long, Long>()
+        val tagIdByName = mutableMapOf<String, Long>()
+        tags.forEach { tag ->
+            val key = tag.name.trim().lowercase()
+            val existingId = tagIdByName[key]
+            if (existingId != null) {
+                tagIdRemap[tag.id] = existingId
+            } else {
+                tagIdByName[key] = tag.id
+                tagIdRemap[tag.id] = tag.id
+                survivingTags.add(tag)
+            }
+        }
+        val survivingTagIds = survivingTags.mapTo(mutableSetOf()) { it.id }
+        val sanitizedTaskTags = taskTags
+            .mapNotNull { crossRef ->
+                val mappedTagId = tagIdRemap[crossRef.tagId] ?: return@mapNotNull null
+                if (crossRef.taskId in taskIds && mappedTagId in survivingTagIds) {
+                    TaskTagCrossRef(taskId = crossRef.taskId, tagId = mappedTagId)
+                } else {
+                    null
+                }
+            }
+            .distinct()
 
         transactionRunner.runInTransaction {
             backupDao.clearTaskTags()
@@ -192,9 +244,13 @@ class PratinityaBackupManager @Inject constructor(
             if (sanitizedReminders.isNotEmpty()) backupDao.insertReminders(sanitizedReminders)
             if (sanitizedAttachments.isNotEmpty()) backupDao.insertAttachments(sanitizedAttachments)
             if (sanitizedTimeSessions.isNotEmpty()) backupDao.insertTimeSessions(sanitizedTimeSessions)
-            if (tags.isNotEmpty()) backupDao.insertTags(tags)
+            if (survivingTags.isNotEmpty()) backupDao.insertTags(survivingTags)
             if (sanitizedTaskTags.isNotEmpty()) backupDao.insertTaskTags(sanitizedTaskTags)
         }
+
+        // Only disarm old alarms and stop old timer AFTER the DB transaction succeeds
+        focusTimerController.stopTimer()
+        existingReminders.forEach { reminderScheduler.cancelReminder(it.id) }
 
         restoredPrefs?.let {
             val currentPrefs = preferencesRepository.preferences.value
@@ -208,7 +264,6 @@ class PratinityaBackupManager @Inject constructor(
         widgetUpdater.refreshAllWidgets()
 
         // Reschedule active future reminders for open tasks
-        val now = System.currentTimeMillis()
         val taskById = sanitizedTasks.associateBy { it.id }
         sanitizedReminders.filter { it.isEnabled && !it.isTriggered && it.triggerAtMillis > now }.forEach { rem ->
             val task = taskById[rem.taskId]
@@ -534,4 +589,17 @@ class PratinityaBackupManager @Inject constructor(
     companion object {
         const val BACKUP_VERSION = 1
     }
+
+    private data class ExportSnapshot(
+        val areas: List<AreaEntity>,
+        val projects: List<ProjectEntity>,
+        val headings: List<ProjectHeadingEntity>,
+        val tasks: List<TaskEntity>,
+        val subtasks: List<SubtaskEntity>,
+        val reminders: List<ReminderEntity>,
+        val attachments: List<AttachmentEntity>,
+        val timeSessions: List<TimeSessionEntity>,
+        val tags: List<TagEntity>,
+        val taskTags: List<TaskTagCrossRef>
+    )
 }

@@ -60,6 +60,7 @@ import com.suhaas.pratinitya.domain.model.ProjectHeading
 import com.suhaas.pratinitya.domain.model.ScheduleBucket
 import com.suhaas.pratinitya.domain.model.Tag
 import com.suhaas.pratinitya.domain.model.Task
+import com.suhaas.pratinitya.domain.model.TaskStatus
 import com.suhaas.pratinitya.ui.components.AddTaskComposerOverlay
 import com.suhaas.pratinitya.ui.components.AnimatedIconButton
 import com.suhaas.pratinitya.ui.components.ComposerStage
@@ -138,6 +139,7 @@ fun TaskListScreen(
     allowPriorityFilter: Boolean = true,
     showListWhenEmpty: Boolean = false,
     collapseCompletedSection: Boolean = false,
+    scopeKey: Any = title,
     externalQuickAddNonce: Long? = null,
     onConsumeExternalQuickAdd: () -> Unit = {},
     onComposerDismissed: () -> Unit = {},
@@ -149,19 +151,19 @@ fun TaskListScreen(
     sectionsProvider: ((filteredTasks: List<Task>) -> List<TaskListSection>)? = null,
     customListContent: (LazyListScope.(filteredTasks: List<Task>) -> Unit)? = null
 ) {
-    var composerStage by remember { mutableStateOf(ComposerStage.FAB) }
-    var selectedPriorityFilter by remember { mutableStateOf<Priority?>(null) }
+    var composerStage by remember(scopeKey) { mutableStateOf(ComposerStage.FAB) }
+    var selectedPriorityFilter by remember(scopeKey) { mutableStateOf<Priority?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var pendingDeleteTask by remember { mutableStateOf<Task?>(null) }
-    var isSelectionMode by remember { mutableStateOf(false) }
-    var selectedTaskIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var isSelectionMode by remember(scopeKey) { mutableStateOf(false) }
+    var selectedTaskIds by remember(scopeKey) { mutableStateOf<Set<Long>>(emptySet()) }
     var showBulkAssignDialog by remember { mutableStateOf(false) }
     var showBulkPriorityMenu by remember { mutableStateOf(false) }
     var showBulkScheduleMenu by remember { mutableStateOf(false) }
     var showBulkDatePicker by remember { mutableStateOf(false) }
     var pendingBulkDeleteTasks by remember { mutableStateOf<List<Task>?>(null) }
-    var isCompletedSectionExpanded by remember(title) { mutableStateOf(false) }
+    var isCompletedSectionExpanded by remember(scopeKey) { mutableStateOf(false) }
     val appPrefs = LocalAppPreferences.current
     val openSearch = LocalOpenSearch.current
     val feedbackManager = LocalFeedbackManager.current
@@ -192,7 +194,7 @@ fun TaskListScreen(
 
     val activeDisplayedTasks = remember(displayedTasks, collapseCompletedSection) {
         if (collapseCompletedSection) {
-            displayedTasks.filter { !it.isCompleted }
+            displayedTasks.filter { it.status == TaskStatus.OPEN }
         } else {
             displayedTasks
         }
@@ -201,7 +203,7 @@ fun TaskListScreen(
     val completedDisplayedTasks = remember(displayedTasks, collapseCompletedSection) {
         if (collapseCompletedSection) {
             displayedTasks
-                .filter { it.isCompleted }
+                .filter { it.status != TaskStatus.OPEN }
                 .sortedByDescending { it.completedAt ?: it.updatedAt }
         } else {
             emptyList()
@@ -413,7 +415,7 @@ fun TaskListScreen(
                                         expanded = showOverflowMenu,
                                         onDismissRequest = { showOverflowMenu = false }
                                     ) {
-                                        if (hasBulkActions && displayedTasks.isNotEmpty()) {
+                                        if (hasBulkActions && selectableTasks.isNotEmpty()) {
                                             PratinityaMenuItem(
                                                 text = "Select Tasks",
                                                 icon = PratinityaIcons.SelectMultiple,
@@ -524,23 +526,28 @@ fun TaskListScreen(
                     label = "taskListOrEmpty"
                 ) { isEmpty ->
                     if (isEmpty) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                headerContent()
-                            }
-                            Box(
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val viewportMinHeight = maxHeight
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f, fill = false)
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .heightIn(min = viewportMinHeight)
                             ) {
-                                EmptyTaskState(
-                                    filteredPriority = selectedPriorityFilter,
-                                    onClearFilter = { selectedPriorityFilter = null }
-                                )
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    headerContent()
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                ) {
+                                    EmptyTaskState(
+                                        filteredPriority = selectedPriorityFilter,
+                                        onClearFilter = { selectedPriorityFilter = null }
+                                    )
+                                }
                             }
                         }
                     } else {

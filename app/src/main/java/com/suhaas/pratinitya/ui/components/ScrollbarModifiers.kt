@@ -28,10 +28,8 @@ import kotlinx.coroutines.delay
  * Place this modifier **before** `Modifier.verticalScroll(state)` so it renders in viewport
  * coordinates instead of scrolling with the inner content.
  *
- * When [alwaysVisibleWhenScrollable] is `true`, a subtle thumb remains visible whenever the
- * content overflows (`state.maxValue > 0`) — helpful for compact cards and bottom sheets on
- * large display/font sizes. When `false`, the thumb fades in during scrolling and gently fades
- * out after scrolling stops.
+ * Reads animated alpha and scroll value exclusively inside the draw phase (`drawWithContent`)
+ * so scrolling never triggers recomposition of the caller's screen.
  */
 @Composable
 fun Modifier.verticalScrollbar(
@@ -48,7 +46,7 @@ fun Modifier.verticalScrollbar(
     }
     var isRecentlyActive by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.isScrollInProgress, state.value, canScroll) {
+    LaunchedEffect(state.isScrollInProgress, canScroll) {
         if (!canScroll) {
             isRecentlyActive = false
             return@LaunchedEffect
@@ -67,7 +65,7 @@ fun Modifier.verticalScrollbar(
         alwaysVisibleWhenScrollable -> 0.34f
         else -> 0f
     }
-    val thumbAlpha by animateFloatAsState(
+    val thumbAlphaState = animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = tween(durationMillis = if (isRecentlyActive) 120 else 360),
         label = "verticalScrollbarAlpha"
@@ -75,21 +73,23 @@ fun Modifier.verticalScrollbar(
 
     return this.drawWithContent {
         drawContent()
-        if (thumbAlpha <= 0.01f || state.maxValue <= 0 || size.height <= 0f) return@drawWithContent
+        val thumbAlpha = thumbAlphaState.value
+        val maxScrollInt = state.maxValue
+        if (thumbAlpha <= 0.01f || maxScrollInt <= 0 || size.height <= 0f) return@drawWithContent
 
         val widthPx = width.toPx()
         val endPadPx = endPadding.toPx()
-        val vPadPx = verticalPadding.toPx()
-        val minThumbPx = minThumbHeight.toPx()
+        val vPadPx = verticalPadding.toPx().coerceAtMost(size.height * 0.2f)
+        val trackHeight = (size.height - vPadPx * 2f).coerceAtLeast(0f)
+        if (trackHeight <= 4f) return@drawWithContent
 
-        val trackHeight = (size.height - vPadPx * 2f).coerceAtLeast(minThumbPx)
-        val totalContentHeight = trackHeight + state.maxValue.toFloat()
+        val minThumbPx = minThumbHeight.toPx().coerceAtMost(trackHeight)
+        val totalContentHeight = trackHeight + maxScrollInt.toFloat()
         if (totalContentHeight <= 0f) return@drawWithContent
 
         val thumbHeight = ((trackHeight / totalContentHeight) * trackHeight)
-            .coerceIn(minThumbPx.coerceAtMost(trackHeight), trackHeight)
-        val maxScroll = state.maxValue.toFloat().coerceAtLeast(1f)
-        val scrollFraction = (state.value.toFloat() / maxScroll).coerceIn(0f, 1f)
+            .coerceIn(minThumbPx, trackHeight)
+        val scrollFraction = (state.value.toFloat() / maxScrollInt.toFloat()).coerceIn(0f, 1f)
         val thumbTop = vPadPx + scrollFraction * (trackHeight - thumbHeight)
 
         drawRoundRect(
@@ -104,7 +104,8 @@ fun Modifier.verticalScrollbar(
 /**
  * Draws a thin, rounded vertical scrollbar on the trailing edge of a [LazyListState] viewport.
  *
- * Automatically stays hidden whenever all items fit inside the viewport.
+ * Automatically stays hidden whenever all items fit inside the viewport, and reads animated
+ * alpha inside `drawWithContent` to avoid recomposing the host screen during scroll.
  */
 @Composable
 fun Modifier.lazyColumnScrollbar(
@@ -140,7 +141,7 @@ fun Modifier.lazyColumnScrollbar(
         alwaysVisibleWhenScrollable -> 0.34f
         else -> 0f
     }
-    val thumbAlpha by animateFloatAsState(
+    val thumbAlphaState = animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = tween(durationMillis = if (isRecentlyActive) 120 else 360),
         label = "lazyColumnScrollbarAlpha"
@@ -148,6 +149,7 @@ fun Modifier.lazyColumnScrollbar(
 
     return this.drawWithContent {
         drawContent()
+        val thumbAlpha = thumbAlphaState.value
         if (thumbAlpha <= 0.01f || !canScroll || size.height <= 0f) return@drawWithContent
 
         val layoutInfo = state.layoutInfo
@@ -157,10 +159,11 @@ fun Modifier.lazyColumnScrollbar(
 
         val widthPx = width.toPx()
         val endPadPx = endPadding.toPx()
-        val vPadPx = verticalPadding.toPx()
-        val minThumbPx = minThumbHeight.toPx()
+        val vPadPx = verticalPadding.toPx().coerceAtMost(size.height * 0.2f)
+        val trackHeight = (size.height - vPadPx * 2f).coerceAtLeast(0f)
+        if (trackHeight <= 4f) return@drawWithContent
 
-        val trackHeight = (size.height - vPadPx * 2f).coerceAtLeast(minThumbPx)
+        val minThumbPx = minThumbHeight.toPx().coerceAtMost(trackHeight)
         val avgItemSize = visibleItems.sumOf { it.size }.toFloat() / visibleItems.size.toFloat()
         if (avgItemSize <= 0f) return@drawWithContent
 
@@ -169,7 +172,7 @@ fun Modifier.lazyColumnScrollbar(
             layoutInfo.afterContentPadding).coerceAtLeast(trackHeight + 1f)
 
         val thumbHeight = ((trackHeight / estimatedTotalHeight) * trackHeight)
-            .coerceIn(minThumbPx.coerceAtMost(trackHeight), trackHeight)
+            .coerceIn(minThumbPx, trackHeight)
 
         val scrollFraction = when {
             !state.canScrollBackward -> 0f

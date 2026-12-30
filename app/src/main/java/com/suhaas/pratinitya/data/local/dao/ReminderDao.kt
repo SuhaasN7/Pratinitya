@@ -45,6 +45,12 @@ interface ReminderDao {
     @Query("UPDATE reminders SET isTriggered = 1 WHERE id = :reminderId")
     suspend fun markTriggered(reminderId: Long)
 
+    @Query("UPDATE reminders SET isTriggered = 1 WHERE id = :reminderId AND isEnabled = 1 AND isTriggered = 0")
+    suspend fun claimReminderIfUntriggered(reminderId: Long): Int
+
+    @Query("UPDATE reminders SET isTriggered = 1 WHERE taskId = :taskId AND triggerAtMillis <= :nowMillis AND isTriggered = 0")
+    suspend fun markPastRemindersTriggeredForTask(taskId: Long, nowMillis: Long)
+
     @Delete
     suspend fun deleteReminder(reminder: ReminderEntity)
 }

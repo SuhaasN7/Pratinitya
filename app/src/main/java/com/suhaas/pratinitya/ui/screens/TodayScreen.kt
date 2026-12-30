@@ -138,11 +138,14 @@ fun TodayScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(viewMode, showOverdueReviewSheet) {
+    LaunchedEffect(viewMode, showOverdueReviewSheet, todayEpochDay) {
         if (viewMode == TodayViewMode.TIMELINE || showOverdueReviewSheet) {
             while (true) {
                 val now = LocalTime.now()
                 currentMinuteOfDay = now.hour * 60 + now.minute
+                if (LocalDate.now().toEpochDay() != todayEpochDay) {
+                    viewModel.refreshCurrentDate()
+                }
                 val millisToNextMinute = ((60 - now.second) * 1000L - (now.nano / 1_000_000L))
                     .coerceAtLeast(250L)
                 delay(millisToNextMinute)
@@ -347,7 +350,10 @@ fun TodayScreen(
             viewModel.addTaskDraft(
                 draft.copy(
                     scheduleBucket = bucket,
-                    scheduledDateEpochDay = if (bucket == ScheduleBucket.SOMEDAY || bucket == ScheduleBucket.INBOX) {
+                    scheduledDateEpochDay = if (bucket == ScheduleBucket.SOMEDAY ||
+                        bucket == ScheduleBucket.INBOX ||
+                        bucket == ScheduleBucket.ANYTIME
+                    ) {
                         draft.scheduledDateEpochDay
                     } else {
                         resolvedEpochDay

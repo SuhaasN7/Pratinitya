@@ -41,6 +41,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +61,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.suhaas.pratinitya.audio.LocalFeedbackManager
 import com.suhaas.pratinitya.audio.SoundCue
-import com.suhaas.pratinitya.notification.ExactAlarmPermissionHelper
+import com.suhaas.pratinitya.notification.ReminderReceiver
 import com.suhaas.pratinitya.domain.model.Area
 import com.suhaas.pratinitya.domain.model.DefaultStartScreen
 import com.suhaas.pratinitya.domain.model.FocusTimerStyle
@@ -175,19 +177,21 @@ fun AppNavigation(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val appContext = LocalContext.current
-    var hadExactAlarmPermission by remember {
-        mutableStateOf(ExactAlarmPermissionHelper.canScheduleExactAlarms(appContext))
-    }
 
     DisposableEffect(lifecycleOwner, viewModel, appContext) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshCurrentDate()
-                val nowAllowed = ExactAlarmPermissionHelper.canScheduleExactAlarms(appContext)
-                if (!hadExactAlarmPermission && nowAllowed) {
-                    viewModel.rescheduleActiveReminders()
+                viewModel.rescheduleActiveReminders()
+                viewModel.deliverMissedRecentReminders { reminder, task ->
+                    ReminderReceiver.postReminderNotification(
+                        context = appContext,
+                        reminderId = reminder.id,
+                        taskId = task.id,
+                        title = task.title,
+                        notes = task.notes
+                    )
                 }
-                hadExactAlarmPermission = nowAllowed
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -282,9 +286,15 @@ fun AppNavigation(
     var drawerListsBounds by remember { mutableStateOf<Rect?>(null) }
     var drawerAreasHeaderBounds by remember { mutableStateOf<Rect?>(null) }
 
+    LaunchedEffect(appPrefs.startOfWeek) {
+        viewModel.setStartOfWeek(appPrefs.startOfWeek.dayOfWeek)
+    }
+
     LaunchedEffect(guidedTourStep) {
-        if (guidedTourStep == GuidedTourStep.MENU_LISTS || guidedTourStep == GuidedTourStep.MENU_AREAS_PROJECTS) {
-            drawerLazyListState.animateScrollToItem(0)
+        when (guidedTourStep) {
+            GuidedTourStep.MENU_LISTS -> drawerLazyListState.animateScrollToItem(0)
+            GuidedTourStep.MENU_AREAS_PROJECTS -> drawerLazyListState.animateScrollToItem(3)
+            else -> Unit
         }
     }
 
@@ -408,10 +418,8 @@ fun AppNavigation(
                 quickAddTodayNonce = req.nonce
             }
             WidgetLaunchContract.ACTION_OPEN_TODAY -> {
+                selectedTaskId = req.taskId
                 navigateToRoute(Routes.TODAY)
-                if (req.taskId != null) {
-                    selectedTaskId = req.taskId
-                }
             }
             WidgetLaunchContract.ACTION_OPEN_LOGBOOK -> {
                 selectedTaskId = null
@@ -560,15 +568,18 @@ fun AppNavigation(
                             }
                         } else if (draggedProjectOffsetY < 0f && curIdx > 0) {
                             val prevRow = currentRows[curIdx - 1]
-                            val prevInfo = visible.firstOrNull { it.key == prevRow.key }
-                            if (prevInfo != null && draggedCenterY < prevInfo.offset + prevInfo.size / 2f) {
-                                val spacing = (draggedInfo.offset - (prevInfo.offset + prevInfo.size)).coerceAtLeast(0)
-                                val mutable = currentRows.toMutableList()
-                                val moved = mutable.removeAt(curIdx)
-                                mutable.add(curIdx - 1, moved)
-                                dragDrawerRows = mutable
-                                draggedProjectOffsetY += (prevInfo.size + spacing).toFloat()
-                                drawerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val wouldEscapeTopArea = curIdx == 1 && prevRow is DrawerStreamRow.AreaRow
+                            if (!wouldEscapeTopArea) {
+                                val prevInfo = visible.firstOrNull { it.key == prevRow.key }
+                                if (prevInfo != null && draggedCenterY < prevInfo.offset + prevInfo.size / 2f) {
+                                    val spacing = (draggedInfo.offset - (prevInfo.offset + prevInfo.size)).coerceAtLeast(0)
+                                    val mutable = currentRows.toMutableList()
+                                    val moved = mutable.removeAt(curIdx)
+                                    mutable.add(curIdx - 1, moved)
+                                    dragDrawerRows = mutable
+                                    draggedProjectOffsetY += (prevInfo.size + spacing).toFloat()
+                                    drawerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
                         }
                     },
@@ -907,12 +918,13 @@ fun AppNavigation(
         }
     ) {
         val slowOpenMinDxPx = with(LocalDensity.current) { 52.dp.toPx() }
-        val cancelBackDxPx = with(LocalDensity.current) { 6.dp.toPx() }
+        val cancelBackPullPx = with(LocalDensity.current) { 16.dp.toPx() }
         val minPeekDeltaPx = with(LocalDensity.current) { 16.dp.toPx() }
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(drawerGesturesEnabled) {
+                .pointerInput(drawerGesturesEnabled, isRtl) {
                     if (!drawerGesturesEnabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -920,29 +932,30 @@ fun AppNavigation(
                         val pointerId = down.id
                         val startPos = down.position
                         val startOffset = drawerState.currentOffset
-                        var lastX = startPos.x
-                        var lastStepDx = 0f
+                        val openDirSign = if (isRtl) -1f else 1f
+                        var peakProgressDx = 0f
                         var latestPos = startPos
 
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             latestPos = change.position
-                            val stepDx = latestPos.x - lastX
-                            if (stepDx != 0f) {
-                                lastStepDx = stepDx
-                                lastX = latestPos.x
+                            val progressDx = (latestPos.x - startPos.x) * openDirSign
+                            if (progressDx > peakProgressDx) {
+                                peakProgressDx = progressDx
                             }
                             if (!change.pressed) {
-                                val totalDx = latestPos.x - startPos.x
                                 val totalDy = latestPos.y - startPos.y
-                                val drawerPeeked = startOffset.isNaN() ||
-                                    (!drawerState.currentOffset.isNaN() && drawerState.currentOffset - startOffset >= minPeekDeltaPx)
+                                val pulledBack = peakProgressDx - progressDx > cancelBackPullPx
+                                val drawerPeeked = startOffset.isNaN() || (
+                                    !drawerState.currentOffset.isNaN() &&
+                                        (drawerState.currentOffset - startOffset) * openDirSign >= minPeekDeltaPx
+                                    )
                                 if (drawerState.isClosed &&
                                     drawerPeeked &&
-                                    totalDx >= slowOpenMinDxPx &&
-                                    totalDx > abs(totalDy) * 1.3f &&
-                                    lastStepDx >= -cancelBackDxPx
+                                    !pulledBack &&
+                                    progressDx >= slowOpenMinDxPx &&
+                                    progressDx > abs(totalDy) * 1.3f
                                 ) {
                                     scope.launch {
                                         kotlinx.coroutines.delay(16L)

@@ -3,6 +3,7 @@ package com.suhaas.pratinitya.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import com.suhaas.pratinitya.data.repository.TaskRepository
 import com.suhaas.pratinitya.domain.model.TimeSessionStatus
 import com.suhaas.pratinitya.domain.time.ClockProvider
@@ -37,6 +38,17 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action !in SUPPORTED_ACTIONS) return
 
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Pratinitya:BootReceiverWakeLock"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
+        }.getOrNull()
+
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -48,17 +60,22 @@ class BootReceiver : BroadcastReceiver() {
                     )
                 }
 
-                // Deliver any un-triggered reminders that came due while the device was off
+                // Deliver recent un-triggered reminders that came due while the device was off (cap at 12h)
+                val earliestAllowed = nowMillis - MAX_CATCHUP_AGE_MILLIS
                 val dueReminders = repository.getDueRemindersWithTasks(nowMillis = nowMillis)
                 dueReminders.forEach { (reminder, task) ->
-                    repository.markReminderTriggered(reminder.id)
-                    ReminderReceiver.postReminderNotification(
-                        context = context,
-                        reminderId = reminder.id,
-                        taskId = task.id,
-                        title = task.title,
-                        notes = task.notes
-                    )
+                    reminderScheduler.cancelReminder(reminder.id)
+                    if (repository.claimReminderIfUntriggered(reminder.id) &&
+                        reminder.triggerAtMillis >= earliestAllowed
+                    ) {
+                        ReminderReceiver.postReminderNotification(
+                            context = context,
+                            reminderId = reminder.id,
+                            taskId = task.id,
+                            title = task.title,
+                            notes = task.notes
+                        )
+                    }
                 }
 
                 // Reschedule all future active reminders
@@ -86,8 +103,8 @@ class BootReceiver : BroadcastReceiver() {
                         if (completed != null) {
                             FocusTimerService.ensureChannels(context)
                             FocusTimerService.postCompletionAlert(context, completed, linkedTitle)
-                            widgetUpdater.refreshAllWidgets()
                         }
+                        context.stopService(Intent(context, FocusTimerService::class.java))
                     } else {
                         val remaining = activeSession.remainingMillis(nowMillis)
                         if (remaining != null && remaining > 0L) {
@@ -100,13 +117,17 @@ class BootReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+
+                widgetUpdater.refreshAllWidgets()
             } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 pendingResult.finish()
             }
         }
     }
 
     companion object {
+        private const val MAX_CATCHUP_AGE_MILLIS = 12 * 60 * 60 * 1000L
         private const val ACTION_EXACT_ALARM_PERMISSION_CHANGED =
             "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
 

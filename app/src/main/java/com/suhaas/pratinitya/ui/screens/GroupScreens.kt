@@ -229,6 +229,7 @@ fun AreaScreen(
         showBelongsToBadge = false,
         showListWhenEmpty = areaProjects.isNotEmpty(),
         collapseCompletedSection = true,
+        scopeKey = "area_$areaId",
         onMenuClick = onMenuClick,
         onTaskClick = onOpenTask,
         onToggleComplete = viewModel::toggleComplete,
@@ -392,7 +393,7 @@ fun AreaScreen(
                         }
                     }
                 }
-                if (directTasks.isNotEmpty()) {
+                if (directTasks.any { it.status == TaskStatus.OPEN }) {
                     Text(
                         text = "To-Dos",
                         style = MaterialTheme.typography.titleSmall,
@@ -491,43 +492,60 @@ fun ProjectScreen(
     val projectTasks = remember(allTasks, projectId) {
         allTasks.filter { it.projectId == projectId }
     }
-    val latestProject by rememberUpdatedState(project)
+    val notesHolder = remember(project?.id) {
+        object {
+            var currentProject: Project? = project
+            var draft: String = project?.notes.orEmpty()
+            var lastFlushed: String = project?.notes.orEmpty()
+            var isDeleting: Boolean = false
+        }
+    }
+    notesHolder.currentProject = project
     var projectNotes by remember(project?.id) {
         mutableStateOf(project?.notes.orEmpty())
     }
-    val latestProjectNotes by rememberUpdatedState(projectNotes)
-    var lastFlushedNotes by remember(project?.id) {
-        mutableStateOf(project?.notes.orEmpty())
-    }
+    notesHolder.draft = projectNotes
     var isDeletingProject by remember(project?.id) { mutableStateOf(false) }
+    notesHolder.isDeleting = isDeletingProject
     var showCreateHeadingDialog by remember { mutableStateOf(false) }
     var showEditProjectDialog by remember { mutableStateOf(false) }
     var showDeleteProjectDialog by remember { mutableStateOf(false) }
 
     fun flushProjectNotesIfNeeded() {
-        if (isDeletingProject) return
-        val current = latestProject ?: return
-        val draft = latestProjectNotes
-        if (draft != lastFlushedNotes) {
-            lastFlushedNotes = draft
+        if (notesHolder.isDeleting) return
+        val current = notesHolder.currentProject ?: return
+        val draft = notesHolder.draft
+        if (draft != notesHolder.lastFlushed) {
+            notesHolder.lastFlushed = draft
             viewModel.updateProject(current.copy(notes = draft))
         }
     }
 
     LaunchedEffect(project?.id, projectNotes) {
-        if (latestProject == null || projectNotes == lastFlushedNotes) return@LaunchedEffect
+        if (notesHolder.currentProject == null || projectNotes == notesHolder.lastFlushed) return@LaunchedEffect
         delay(400L)
         flushProjectNotesIfNeeded()
     }
 
     DisposableEffect(project?.id) {
+        val outgoingHolder = notesHolder
         onDispose {
-            flushProjectNotesIfNeeded()
+            if (!outgoingHolder.isDeleting) {
+                val current = outgoingHolder.currentProject
+                val draft = outgoingHolder.draft
+                if (current != null && draft != outgoingHolder.lastFlushed) {
+                    outgoingHolder.lastFlushed = draft
+                    viewModel.updateProject(current.copy(notes = draft))
+                }
+            }
         }
     }
 
-    val totalCount = projectTasks.size
-    val completedCount = projectTasks.count { it.isCompleted }
+    val countableProjectTasks = remember(projectTasks) {
+        projectTasks.filter { it.status != TaskStatus.CANCELED }
+    }
+    val totalCount = countableProjectTasks.size
+    val completedCount = countableProjectTasks.count { it.isCompleted }
     val progress = if (totalCount > 0) completedCount.toFloat() / totalCount.toFloat() else 0f
 
     TaskListScreen(
@@ -574,6 +592,7 @@ fun ProjectScreen(
         showBelongsToBadge = false,
         showListWhenEmpty = headings.isNotEmpty(),
         collapseCompletedSection = true,
+        scopeKey = "project_$projectId",
         onMenuClick = onMenuClick,
         onTaskClick = onOpenTask,
         onToggleComplete = viewModel::toggleComplete,
@@ -603,7 +622,7 @@ fun ProjectScreen(
                     iconTint = PratinityaLogbookGreen,
                     onClick = {
                         dismiss()
-                        lastFlushedNotes = projectNotes
+                        notesHolder.lastFlushed = projectNotes
                         viewModel.toggleProjectComplete(project.copy(notes = projectNotes))
                     }
                 )
@@ -658,7 +677,7 @@ fun ProjectScreen(
                                 )
                                 TextButton(
                                     onClick = {
-                                        lastFlushedNotes = projectNotes
+                                        notesHolder.lastFlushed = projectNotes
                                         viewModel.toggleProjectComplete(project.copy(notes = projectNotes))
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
@@ -907,8 +926,9 @@ private fun ProjectSummaryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val total = tasks.size
-    val completed = tasks.count { it.isCompleted }
+    val countable = tasks.filter { it.status != TaskStatus.CANCELED }
+    val total = countable.size
+    val completed = countable.count { it.isCompleted }
     val progress = if (total > 0) completed.toFloat() / total.toFloat() else 0f
     val accent = project.resolvedColor()
 
