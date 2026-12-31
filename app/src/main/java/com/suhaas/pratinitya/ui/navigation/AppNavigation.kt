@@ -47,6 +47,8 @@ import kotlin.math.abs
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -76,6 +78,8 @@ import com.suhaas.pratinitya.ui.components.DragHit
 import com.suhaas.pratinitya.ui.components.EntityGlyph
 import com.suhaas.pratinitya.ui.components.FocusTimerSheet
 import com.suhaas.pratinitya.ui.components.MiniTimerBar
+import com.suhaas.pratinitya.ui.components.PratinityaDropdownMenu
+import com.suhaas.pratinitya.ui.components.PratinityaMenuItem
 import com.suhaas.pratinitya.ui.components.TaskDetailSheet
 import com.suhaas.pratinitya.ui.components.containerVerticalDragToReorder
 import com.suhaas.pratinitya.ui.components.containsPoint
@@ -727,29 +731,81 @@ fun AppNavigation(
                     }
 
                     item(key = "drawer_areas_header", contentType = "areas_header") {
+                        var showAddGroupMenu by remember { mutableStateOf(false) }
+                        val addPillInteraction = remember { MutableInteractionSource() }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onGloballyPositioned { coords ->
                                     drawerAreasHeaderBounds = coords.boundsInRoot()
                                 }
-                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
                         ) {
                             Text(
                                 text = "Areas & Projects",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row {
-                                TextButton(onClick = { showNewAreaDialog = true }) {
-                                    Icon(PratinityaIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text("Area")
+                            Box {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .pressScale(addPillInteraction, pressedScale = 0.94f)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = addPillInteraction,
+                                            indication = ripple(),
+                                            onClick = { showAddGroupMenu = true }
+                                        )
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = PratinityaIcons.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "New",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                TextButton(onClick = { showNewProjectDialog = true }) {
-                                    Icon(PratinityaIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text("Project")
+                                PratinityaDropdownMenu(
+                                    expanded = showAddGroupMenu,
+                                    onDismissRequest = { showAddGroupMenu = false }
+                                ) {
+                                    PratinityaMenuItem(
+                                        text = "New Area",
+                                        icon = PratinityaIcons.Folder,
+                                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        onClick = {
+                                            showAddGroupMenu = false
+                                            showNewAreaDialog = true
+                                        }
+                                    )
+                                    PratinityaMenuItem(
+                                        text = "New Project",
+                                        icon = PratinityaIcons.ViewAgenda,
+                                        iconTint = if (isEInk) MaterialTheme.colorScheme.primary else PratinityaAnytimeTeal,
+                                        onClick = {
+                                            showAddGroupMenu = false
+                                            showNewProjectDialog = true
+                                        }
+                                    )
                                 }
                             }
                         }
