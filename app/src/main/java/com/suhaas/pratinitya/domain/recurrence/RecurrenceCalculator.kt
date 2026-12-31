@@ -48,9 +48,10 @@ object RecurrenceCalculator {
                     dayOfMonth = pinnedDayOfMonth,
                     weekStartDay = weekStartDay
                 )
-                // If an overdue fixed-schedule task is completed late, advance from the schedule
-                // until the next occurrence is strictly after completionDate (or on/after tomorrow).
-                while (!candidate.isAfter(completionDate)) {
+                // If an overdue fixed-schedule task is completed late (e.g., yesterday's daily
+                // task checked off this morning), catch up to the earliest occurrence on or after
+                // completionDate so today's occurrence is never skipped.
+                while (candidate.isBefore(completionDate)) {
                     candidate = addFrequency(
                         base = candidate,
                         frequency = frequency,

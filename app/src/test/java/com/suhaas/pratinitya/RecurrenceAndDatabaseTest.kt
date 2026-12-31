@@ -157,6 +157,41 @@ class RecurrenceAndDatabaseTest {
     }
 
     @Test
+    fun fixedSchedule_yesterdayDailyTaskCompletedTodayMorningSpawnsToday() {
+        val rule = RecurrenceRule(
+            mode = RecurrenceMode.FIXED_SCHEDULE,
+            frequency = RecurrenceFrequency.DAILY,
+            interval = 1
+        )
+        val yesterday = LocalDate.of(2026, 12, 30)
+        val today = LocalDate.of(2026, 12, 31)
+
+        // Completing yesterday's daily task this morning must spawn TODAY (Dec 31), not skip to Jan 1
+        val next = RecurrenceCalculator.nextOccurrenceDate(
+            rule = rule,
+            scheduledDate = yesterday,
+            completionDate = today
+        )
+        assertEquals(today, next)
+
+        // Completing today's daily task today still spawns TOMORROW (Jan 1)
+        val nextAfterToday = RecurrenceCalculator.nextOccurrenceDate(
+            rule = rule,
+            scheduledDate = today,
+            completionDate = today
+        )
+        assertEquals(LocalDate.of(2027, 1, 1), nextAfterToday)
+
+        // Completing a 4-day-overdue daily task today catches up to TODAY (Dec 31) without flooding past days
+        val nextAfterMultiDayOverdue = RecurrenceCalculator.nextOccurrenceDate(
+            rule = rule,
+            scheduledDate = LocalDate.of(2026, 12, 27),
+            completionDate = today
+        )
+        assertEquals(today, nextAfterMultiDayOverdue)
+    }
+
+    @Test
     fun totalTrackedSeconds_excludesCanceledSessions() {
         val task = Task(
             id = 1L,

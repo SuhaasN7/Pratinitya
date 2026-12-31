@@ -93,6 +93,7 @@ class AlarmReminderScheduler @Inject constructor(
         if (triggerAtMillis <= System.currentTimeMillis()) return
         ReminderReceiver.ensureChannel(context)
         cancelLegacyReminderIfPresent(reminderId)
+        NotificationManagerCompat.from(context).cancel(reminderId.toInt())
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pendingIntent = buildPendingIntent(
@@ -130,6 +131,7 @@ class AlarmReminderScheduler @Inject constructor(
         alarmManager.cancel(pendingIntent)
         pendingIntent.cancel()
         cancelLegacyReminderIfPresent(reminderId)
+        NotificationManagerCompat.from(context).cancel(reminderId.toInt())
     }
 
     private fun cancelLegacyReminderIfPresent(reminderId: Long) {

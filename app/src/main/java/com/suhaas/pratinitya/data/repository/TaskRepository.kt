@@ -495,7 +495,7 @@ class TaskRepository @Inject constructor(
                 triggerAtMillis = nextTrigger,
                 offsetMinutesBefore = rem.offsetMinutesBefore,
                 isEnabled = true,
-                isTriggered = false,
+                isTriggered = nextTrigger <= nowMillis,
                 createdAt = nowMillis
             )
             val newId = reminderDao.insertReminder(newEntity)
