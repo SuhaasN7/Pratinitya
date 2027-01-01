@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Current Baseline (v1.0 Feature-Complete — Commit `5b6a263` on `origin/master`)
+## 1. Current Baseline (v1.0 Feature-Complete — Commit `e147e33` on `origin/master`)
 - **App Identity**: **Pratinitya** (Play Store title: **`Pratinitya: To-Do & Planner`**, launcher label: `Pratinitya`)
 - **Package / Application ID**: `com.suhaas.pratinitya`
 - **GitHub Repo**: `https://github.com/SuhaasN7/Pratinitya` (`origin/master`)
@@ -33,18 +33,23 @@
 ---
 
 ## 2. Environment & Workflow Rules
-- **Windows Setup (when running on Windows):**
-  - Install **Android Studio** (bundles JDK + Android SDK + Emulator + `adb`) and **Git**, then `git clone https://github.com/SuhaasN7/Pratinitya.git`.
+- **Windows Setup (current dev machine — Windows 11):**
+  - `JAVA_HOME=C:\Program Files\Android\Android Studio\jbr` (Gradle daemon uses JDK 21 automatically via `gradle/gradle-daemon-jvm.properties`)
+  - `ANDROID_HOME=C:\Users\saisu\AppData\Local\Android\Sdk`
+  - AVD: `Pixel_9_Pro` (Android 15 / API 35, Windows Hypervisor Platform / WHPX enabled)
+  - Project path: `D:\Android App Development\Pratinitya`
   - Exclude the project directory and `%USERPROFILE%\.gradle` from Windows Defender real-time scanning for fast builds.
-  - Run Gradle with `.\gradlew.bat testDebugUnitTest assembleDebug --no-configuration-cache` (add `-Djava.net.preferIPv4Stack=true` if IPv6 hangs).
-  - Copy `~/.android/debug.keystore` from Linux to `%USERPROFILE%\.android\debug.keystore` if you want Windows-built debug APKs to update your phone in-place.
-- **Linux Setup (current dev laptop — 16 GB RAM, RTX 3060, `/dev/kvm` enabled):**
+  - Run Gradle with `.\gradlew.bat testDebugUnitTest assembleDebug --no-configuration-cache` (add `"-Djava.net.preferIPv4Stack=true"` — quoted in PowerShell — if IPv6 hangs).
+  - `%USERPROFILE%\.android\debug.keystore` migrated from Linux so Windows-built debug APKs update your phone in-place.
+  - Dismiss Android Studio's AGP 9 Upgrade Assistant during v1.0 feature freeze (keep pinned at AGP `8.13.2`, Gradle `9.4.1`, Kotlin `2.1.0`).
+- **Linux Setup (previous dev laptop — Linux Mint, 16 GB RAM, RTX 3060, `/dev/kvm`):**
   - `JAVA_HOME=/home/sai/Apps/android-studio/jbr`
   - `ANDROID_HOME=/home/sai/Android/Sdk`
   - AVD: `Medium_Phone_API_37.0`
   - Always pass `--no-configuration-cache` and `JAVA_OPTS="-Djava.net.preferIPv4Stack=true"` to `./gradlew`.
 - **Personal Workflow Guardrails:**
   - **Never commit, push, or export an APK** until the user explicitly asks.
+  - **Versioning & Rollback:** Tag every milestone & Play Store upload (`v1.0.0-baseline`, `v1.0.0-beta.1`, `v1.0.0`, ...), strictly increment `versionCode` on every Play Console `.aab` upload, and branch off `master` for post-v1.0 feature work (`v1.1-cohesion`, `phase4-calendar`).
   - When exporting an APK, always include **date and time** in the filename: `app/build/outputs/apk/debug/Pratinitya_YYYY-MM-DD_HH-MM.apk`.
   - Verify UI/UX changes on the emulator when requested; exclude `.idea/misc.xml` from commits.
   - Be **direct, concise, and brutally honest** when giving design or engineering opinions; show visual previews first for major UI/animation changes.
@@ -82,7 +87,7 @@
 - **Remaining Publishing Steps (Jan 2027 Week 1):**
   1. Register personal Google Play Console account (\$25 one-time fee).
   2. Generate a private **release upload keystore** (back up safely in 2 offline/cloud places — **NEVER** commit to GitHub!) and configure `signingConfigs.release` via local `keystore.properties` (gitignored).
-  3. Build signed release bundle: `./gradlew bundleRelease --no-configuration-cache` (`app-release.aab`).
+  3. Build signed release bundle: `.\gradlew.bat bundleRelease --no-configuration-cache` (`app-release.aab`).
   4. Publish a clean 1-page **Privacy Policy URL** (e.g., GitHub Pages / `PRIVACY_POLICY.md` stating Pratinitya is 100% offline, has no accounts/analytics/ads, and stores all data locally on device).
   5. Prepare Play Store listing assets: 512×512 hi-res icon, 1024×500 feature graphic, light/dark phone screenshots (Today List, Today Timeline, Focus Timer, Areas/Projects), short & full descriptions.
   6. Run **14-day closed test with 12+ opted-in testers** (required for new personal Play Console accounts) → apply for Production access.
